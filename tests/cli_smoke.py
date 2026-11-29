@@ -182,6 +182,7 @@ def main():
     check(b"convert" in result.stdout, "help lists convert")
 
     # 2. providers matrix is generated JSON
+    matrix = {}
     result = run(binary, ["--providers"])
     check(result.returncode == 0, "providers exits 0")
     try:
@@ -191,6 +192,13 @@ def main():
         check("txt" in ids, "matrix contains txt")
     except Exception as exc:  # noqa: BLE001 - smoke test
         check(False, "providers output is JSON: %r" % (exc,))
+
+    # The full flavor registers PNG readers/writers; native does not. The image
+    # checks below follow the capability matrix instead of assuming full.
+    provider_entries = matrix.get("providers", []) if isinstance(matrix, dict) else []
+    png_read = any("png" in entry.get("formats", []) for entry in provider_entries)
+    png_write = any("png" in entry.get("write", {}).get("targets", [])
+                    for entry in provider_entries)
 
     # 3. convert txt -> txt is byte-identical to the normalised input
     converted = os.path.join(work, "converted.txt")
@@ -1186,84 +1194,87 @@ def main():
     check(result.returncode != 0, "out-of-range split fails")
     check(not os.path.exists(bad_split), "out-of-range split leaves no file")
 
-    # 32. Bilevel images: CCITT embedding and a pixel-exact round trip.
+    if not (png_read and png_write):
+        print("skip: image provider with png read/write is not registered")
+    else:
+        # 32. Bilevel images: CCITT embedding and a pixel-exact round trip.
 
-    scan_width, scan_height = 128, 64
-    scan_pixels = bytearray(scan_width * scan_height)
-    for y in range(scan_height):
-        for x in range(scan_width):
-            ink = (x // 7 + y // 3) % 4 == 0 or (x * y) % 53 == 0
-            scan_pixels[y * scan_width + x] = 0 if ink else 255
-    scan_png = os.path.join(work, "scan-bilevel.png")
-    with open(scan_png, "wb") as handle:
-        handle.write(png_encode_gray8(scan_width, scan_height, scan_pixels))
-    scan_pdf = os.path.join(work, "scan-bilevel.pdf")
-    result = run(binary, ["convert", scan_png, "--to", "pdf", "-o", scan_pdf])
-    check(result.returncode == 0, "bilevel png converts to pdf: " +
-          result.stderr.decode("utf-8", "replace"))
-    if os.path.exists(scan_pdf):
-        with open(scan_pdf, "rb") as handle:
-            texture = handle.read()
-        uses_ccitt = b"/CCITTFaxDecode" in texture
-        uses_jbig2 = b"/JBIG2Decode" in texture
-        check(uses_ccitt or uses_jbig2,
-              "bilevel image uses a bitonal filter (CCITT or JBIG2)")
-        check(len(texture) < scan_width * scan_height * 3,
-              "bitonal compression beats a raw bitmap: %d bytes" % len(texture))
-        back_png = os.path.join(work, "scan-back.png")
-        result = run(binary, ["convert", scan_pdf, "--to", "png", "-o", back_png])
-        check(result.returncode == 0, "ccitt pdf converts back to png")
-        if os.path.exists(back_png):
-            with open(back_png, "rb") as handle:
-                decoded = png_decode_gray8(handle.read())
-            check(decoded[0] == scan_width and decoded[1] == scan_height,
-                  "round-trip dimensions")
-            check(decoded[2] == bytes(scan_pixels),
-                  "bitonal round trip is pixel exact")
-        pdfa_scan = os.path.join(work, "scan-bilevel-pdfa.pdf")
-        result = run(binary, ["convert", scan_png, "--to", "pdf", "--profile",
-                              "pdf/a-2b", "-o", pdfa_scan])
-        check(result.returncode == 0, "bilevel png converts to PDF/A-2b")
-        if os.path.exists(pdfa_scan):
-            with open(pdfa_scan, "rb") as handle:
-                pdfa_texture = handle.read()
-            check(b"<pdfaid:part>2</pdfaid:part>" in pdfa_texture,
-                  "PDF/A-2b identification in XMP")
-            check(b"/CCITTFaxDecode" in pdfa_texture,
-                  "PDF/A keeps the CCITT image")
+        scan_width, scan_height = 128, 64
+        scan_pixels = bytearray(scan_width * scan_height)
+        for y in range(scan_height):
+            for x in range(scan_width):
+                ink = (x // 7 + y // 3) % 4 == 0 or (x * y) % 53 == 0
+                scan_pixels[y * scan_width + x] = 0 if ink else 255
+        scan_png = os.path.join(work, "scan-bilevel.png")
+        with open(scan_png, "wb") as handle:
+            handle.write(png_encode_gray8(scan_width, scan_height, scan_pixels))
+        scan_pdf = os.path.join(work, "scan-bilevel.pdf")
+        result = run(binary, ["convert", scan_png, "--to", "pdf", "-o", scan_pdf])
+        check(result.returncode == 0, "bilevel png converts to pdf: " +
+              result.stderr.decode("utf-8", "replace"))
+        if os.path.exists(scan_pdf):
+            with open(scan_pdf, "rb") as handle:
+                texture = handle.read()
+            uses_ccitt = b"/CCITTFaxDecode" in texture
+            uses_jbig2 = b"/JBIG2Decode" in texture
+            check(uses_ccitt or uses_jbig2,
+                  "bilevel image uses a bitonal filter (CCITT or JBIG2)")
+            check(len(texture) < scan_width * scan_height * 3,
+                  "bitonal compression beats a raw bitmap: %d bytes" % len(texture))
+            back_png = os.path.join(work, "scan-back.png")
+            result = run(binary, ["convert", scan_pdf, "--to", "png", "-o", back_png])
+            check(result.returncode == 0, "ccitt pdf converts back to png")
+            if os.path.exists(back_png):
+                with open(back_png, "rb") as handle:
+                    decoded = png_decode_gray8(handle.read())
+                check(decoded[0] == scan_width and decoded[1] == scan_height,
+                      "round-trip dimensions")
+                check(decoded[2] == bytes(scan_pixels),
+                      "bitonal round trip is pixel exact")
+            pdfa_scan = os.path.join(work, "scan-bilevel-pdfa.pdf")
+            result = run(binary, ["convert", scan_png, "--to", "pdf", "--profile",
+                                  "pdf/a-2b", "-o", pdfa_scan])
+            check(result.returncode == 0, "bilevel png converts to PDF/A-2b")
+            if os.path.exists(pdfa_scan):
+                with open(pdfa_scan, "rb") as handle:
+                    pdfa_texture = handle.read()
+                check(b"<pdfaid:part>2</pdfaid:part>" in pdfa_texture,
+                      "PDF/A-2b identification in XMP")
+                check(b"/CCITTFaxDecode" in pdfa_texture,
+                      "PDF/A keeps the CCITT image")
 
-    # 32b. A larger sparse page picks JBIG2 and still round-trips exactly.
+        # 32b. A larger sparse page picks JBIG2 and still round-trips exactly.
 
-    big_width, big_height = 400, 240
-    big_pixels = bytearray([255]) * (big_width * big_height)
-    for y in range(20, big_height, 40):
-        for x in range(10, big_width - 10):
-            big_pixels[y * big_width + x] = 0
-    for y in range(big_height):
-        big_pixels[y * big_width + (y % big_width)] = 0
-    big_png = os.path.join(work, "scan-big.png")
-    with open(big_png, "wb") as handle:
-        handle.write(png_encode_gray8(big_width, big_height, big_pixels))
-    big_pdf = os.path.join(work, "scan-big.pdf")
-    result = run(binary, ["convert", big_png, "--to", "pdf", "-o", big_pdf])
-    check(result.returncode == 0, "large bilevel png converts to pdf")
-    if os.path.exists(big_pdf):
-        with open(big_pdf, "rb") as handle:
-            big_texture = handle.read()
-        check(b"/JBIG2Decode" in big_texture,
-              "large sparse scan is stored as JBIG2Decode")
-        check(b"/CCITTFaxDecode" not in big_texture,
-              "large sparse scan is not double-encoded as CCITT")
-        big_back = os.path.join(work, "scan-big-back.png")
-        result = run(binary, ["convert", big_pdf, "--to", "png", "-o", big_back])
-        check(result.returncode == 0, "jbig2 pdf converts back to png")
-        if os.path.exists(big_back):
-            with open(big_back, "rb") as handle:
-                big_decoded = png_decode_gray8(handle.read())
-            check(big_decoded[0] == big_width and big_decoded[1] == big_height,
-                  "jbig2 round-trip dimensions")
-            check(big_decoded[2] == bytes(big_pixels),
-                  "jbig2 round trip is pixel exact")
+        big_width, big_height = 400, 240
+        big_pixels = bytearray([255]) * (big_width * big_height)
+        for y in range(20, big_height, 40):
+            for x in range(10, big_width - 10):
+                big_pixels[y * big_width + x] = 0
+        for y in range(big_height):
+            big_pixels[y * big_width + (y % big_width)] = 0
+        big_png = os.path.join(work, "scan-big.png")
+        with open(big_png, "wb") as handle:
+            handle.write(png_encode_gray8(big_width, big_height, big_pixels))
+        big_pdf = os.path.join(work, "scan-big.pdf")
+        result = run(binary, ["convert", big_png, "--to", "pdf", "-o", big_pdf])
+        check(result.returncode == 0, "large bilevel png converts to pdf")
+        if os.path.exists(big_pdf):
+            with open(big_pdf, "rb") as handle:
+                big_texture = handle.read()
+            check(b"/JBIG2Decode" in big_texture,
+                  "large sparse scan is stored as JBIG2Decode")
+            check(b"/CCITTFaxDecode" not in big_texture,
+                  "large sparse scan is not double-encoded as CCITT")
+            big_back = os.path.join(work, "scan-big-back.png")
+            result = run(binary, ["convert", big_pdf, "--to", "png", "-o", big_back])
+            check(result.returncode == 0, "jbig2 pdf converts back to png")
+            if os.path.exists(big_back):
+                with open(big_back, "rb") as handle:
+                    big_decoded = png_decode_gray8(handle.read())
+                check(big_decoded[0] == big_width and big_decoded[1] == big_height,
+                      "jbig2 round-trip dimensions")
+                check(big_decoded[2] == bytes(big_pixels),
+                      "jbig2 round trip is pixel exact")
 
     # 33. PDF/A profiles are exposed for 1b, 2b and 3b.
 
@@ -1281,32 +1292,35 @@ def main():
             check(b"/OutputIntent" in texture,
                   "profile %s writes an output intent" % profile)
 
-    # 34. JBIG2 symbol dictionary + text region decode through the CLI.
+    if not png_write:
+        print("skip: image-png writer is not registered")
+    else:
+        # 34. JBIG2 symbol dictionary + text region decode through the CLI.
 
-    symbol_width, symbol_height = 132, 14
-    symbol_stream = bytes.fromhex(SYMBOL_JBIG2_HEX)
-    symbol_expected = bytes.fromhex(SYMBOL_PBM_HEX)
-    symbol_pdf = os.path.join(work, "jbig2-symbol.pdf")
-    with open(symbol_pdf, "wb") as handle:
-        handle.write(build_jbig2_pdf_bytes(symbol_stream, symbol_width,
-                                           symbol_height))
-    symbol_png = os.path.join(work, "jbig2-symbol.png")
-    result = run(binary, ["convert", symbol_pdf, "--to", "png",
-                          "-o", symbol_png])
-    check(result.returncode == 0, "symbol-dict pdf converts to png")
-    if os.path.exists(symbol_png):
-        with open(symbol_png, "rb") as handle:
-            decoded = png_decode_gray8(handle.read())
-        check(decoded[0] == symbol_width and decoded[1] == symbol_height,
-              "symbol-dict png dimensions")
-        stride = (symbol_width + 7) // 8
-        packed = bytearray(stride * symbol_height)
-        for y in range(symbol_height):
-            for x in range(symbol_width):
-                if decoded[2][y * symbol_width + x] < 128:
-                    packed[y * stride + x // 8] |= 0x80 >> (x % 8)
-        check(bytes(packed) == symbol_expected,
-              "symbol-dict text region decodes pixel exactly")
+        symbol_width, symbol_height = 132, 14
+        symbol_stream = bytes.fromhex(SYMBOL_JBIG2_HEX)
+        symbol_expected = bytes.fromhex(SYMBOL_PBM_HEX)
+        symbol_pdf = os.path.join(work, "jbig2-symbol.pdf")
+        with open(symbol_pdf, "wb") as handle:
+            handle.write(build_jbig2_pdf_bytes(symbol_stream, symbol_width,
+                                               symbol_height))
+        symbol_png = os.path.join(work, "jbig2-symbol.png")
+        result = run(binary, ["convert", symbol_pdf, "--to", "png",
+                              "-o", symbol_png])
+        check(result.returncode == 0, "symbol-dict pdf converts to png")
+        if os.path.exists(symbol_png):
+            with open(symbol_png, "rb") as handle:
+                decoded = png_decode_gray8(handle.read())
+            check(decoded[0] == symbol_width and decoded[1] == symbol_height,
+                  "symbol-dict png dimensions")
+            stride = (symbol_width + 7) // 8
+            packed = bytearray(stride * symbol_height)
+            for y in range(symbol_height):
+                for x in range(symbol_width):
+                    if decoded[2][y * symbol_width + x] < 128:
+                        packed[y * stride + x // 8] |= 0x80 >> (x % 8)
+            check(bytes(packed) == symbol_expected,
+                  "symbol-dict text region decodes pixel exactly")
 
     if FAILURES:
         print("%d CLI check(s) failed" % len(FAILURES))

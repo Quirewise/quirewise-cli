@@ -106,6 +106,8 @@ static void qw_cli_usage(FILE *out) {
             "  " QW_CLI_NAME " read    INPUT [options]\n"
             "  " QW_CLI_NAME " write   IR_JSON --to TARGET -o OUT [options]\n"
             "  " QW_CLI_NAME " convert INPUT --to TARGET -o OUT [options]\n"
+            "  " QW_CLI_NAME " merge   INPUT INPUT [...] -o OUT [options]\n"
+            "  " QW_CLI_NAME " split   INPUT --pages A-B -o OUT [options]\n"
             "  " QW_CLI_NAME " --capabilities\n"
             "  " QW_CLI_NAME " --list-providers\n"
             "  " QW_CLI_NAME " --version\n"
@@ -127,6 +129,13 @@ static void qw_cli_usage(FILE *out) {
             "      --view VIEW           flow|fixed|presentation|sheet\n"
             "      --overwrite           replace the output file\n"
             "      --profile NAME        optional writer profile, e.g. pdf/a-2b\n"
+            "      --json                emit the operation report as JSON\n"
+            "\n"
+            "merge/split options (object-level PDF composition):\n"
+            "  -o, --out, --output FILE  output PDF ('-' for stdout)\n"
+            "      --pages A-B           split: page range, 1-based inclusive\n"
+            "      --overwrite           replace the output file\n"
+            "      --limits K=V,...      bytes,pages,blocks,depth,inflate,memory\n"
             "      --json                emit the operation report as JSON\n"
             "\n"
             "INPUT may be '-' to read from stdin.\n"
@@ -348,6 +357,8 @@ static void qw_cli_print_report_json(const QwReport *report, int status) {
 
 typedef struct QwCliOptions {
     const char *input;
+    const char **inputs; /* positional inputs in order (merge uses all) */
+    size_t input_count;
     const char *output;
     const char *target;
     const char *format_hint;
@@ -515,11 +526,17 @@ static int qw_cli_parse_options(int argc, char **argv, QwCliOptions *options) {
         const char *equals = strchr(argument, '=');
 
         if (argument[0] != '-' || strcmp(argument, "-") == 0) {
+            const char **grown = (const char **)realloc(
+                (void *)options->inputs,
+                (options->input_count + 1u) * sizeof(const char *));
+            if (grown == NULL) {
+                fprintf(stderr, "error: cannot record the input list\n");
+                return 0;
+            }
+            options->inputs = grown;
+            options->inputs[options->input_count++] = argument;
             if (options->input == NULL) {
                 options->input = argument;
-            } else {
-                fprintf(stderr, "error: unexpected argument '%s'\n", argument);
-                return 0;
             }
             continue;
         }
@@ -710,9 +727,24 @@ static int qw_cli_open_sink(const char *path, int overwrite, QwSink *sink,
         sink->close = qw_cli_stdout_close;
         sink->ctx = context;
         sink->describe = NULL;
+        sink->abort = qw_cli_stdout_close; /* release only; bytes cannot roll back */
         return QW_STATUS_OK;
     }
     return qw_sink_file(path, overwrite, sink, error);
+}
+
+/*
+ * Commits the sink only when the operation succeeded. A failed read/convert/
+ * write aborts the atomic file sink, so it leaves no zero-byte output and does
+ * not replace an existing file (even with --overwrite).
+ */
+static int qw_cli_finish_sink(QwSink *sink, int status) {
+    if (status != QW_STATUS_OK) {
+        qw_sink_abort(sink);
+        return status;
+    }
+    return qw_sink_close(sink) == QW_STATUS_OK ? QW_STATUS_OK
+                                               : QW_STATUS_ERR_IO;
 }
 
 typedef struct QwCliSource {
@@ -906,10 +938,7 @@ static int qw_cli_run_read(const QwCliOptions *options) {
             status = QW_STATUS_ERR_IO;
         } else {
             status = qw_cli_emit_metadata(document, &sink);
-            if (qw_sink_close(&sink) != QW_STATUS_OK &&
-                status == QW_STATUS_OK) {
-                status = QW_STATUS_ERR_IO;
-            }
+            status = qw_cli_finish_sink(&sink, status);
         }
     } else if (options->mode_text) {
         if (qw_cli_open_sink(options->output, options->overwrite, &sink,
@@ -919,10 +948,7 @@ static int qw_cli_run_read(const QwCliOptions *options) {
             status = QW_STATUS_ERR_IO;
         } else {
             status = qw_write(document, "txt", NULL, &sink, report);
-            if (qw_sink_close(&sink) != QW_STATUS_OK &&
-                status == QW_STATUS_OK) {
-                status = QW_STATUS_ERR_IO;
-            }
+            status = qw_cli_finish_sink(&sink, status);
         }
     } else {
         status = qw_document_serialize(document, QW_IR_FORMAT_JSON, &output);
@@ -937,10 +963,7 @@ static int qw_cli_run_read(const QwCliOptions *options) {
                     QW_STATUS_OK) {
                     status = QW_STATUS_ERR_IO;
                 }
-                if (qw_sink_close(&sink) != QW_STATUS_OK &&
-                    status == QW_STATUS_OK) {
-                    status = QW_STATUS_ERR_IO;
-                }
+                status = qw_cli_finish_sink(&sink, status);
             }
         }
         qw_buffer_free(&output);
@@ -1074,10 +1097,7 @@ static int qw_cli_run_convert(const QwCliOptions *options) {
             }
             status = qw_convert_path(options->input, options->target,
                                      &convert_options, &sink, report);
-            if (qw_sink_close(&sink) != QW_STATUS_OK &&
-                status == QW_STATUS_OK) {
-                status = QW_STATUS_ERR_IO;
-            }
+            status = qw_cli_finish_sink(&sink, status);
         } else {
             status = qw_cli_open_source(options->input, &source, &error);
             if (status != QW_STATUS_OK) {
@@ -1097,10 +1117,7 @@ static int qw_cli_run_convert(const QwCliOptions *options) {
             status = qw_convert(&source.source, options->target,
                                 &convert_options, &sink, report);
             qw_cli_close_source(&source);
-            if (qw_sink_close(&sink) != QW_STATUS_OK &&
-                status == QW_STATUS_OK) {
-                status = QW_STATUS_ERR_IO;
-            }
+            status = qw_cli_finish_sink(&sink, status);
         }
     }
     exit_code = qw_cli_status_to_exit(status);
@@ -1157,9 +1174,7 @@ static int qw_cli_run_write(const QwCliOptions *options) {
         return qw_cli_status_to_exit(QW_STATUS_ERR_IO);
     }
     status = qw_write(document, options->target, &write_options, &sink, report);
-    if (qw_sink_close(&sink) != QW_STATUS_OK && status == QW_STATUS_OK) {
-        status = QW_STATUS_ERR_IO;
-    }
+    status = qw_cli_finish_sink(&sink, status);
     exit_code = qw_cli_status_to_exit(status);
     if (status != QW_STATUS_OK) {
         qw_cli_report_error(report, "write failed");
@@ -1172,6 +1187,96 @@ static int qw_cli_run_write(const QwCliOptions *options) {
     qw_document_free(document);
     return exit_code;
 }
+
+#if QUIREWISE_WITH_PDF
+static int qw_cli_run_merge(const QwCliOptions *options) {
+    QwReport *report = qw_report_create();
+    QwPdfComposeOptions compose;
+    QwSink sink;
+    QwError error;
+    int status;
+    int exit_code;
+
+    qw_error_clear(&error);
+    qw_pdf_compose_options_init(&compose);
+    if (!qw_cli_apply_limits(options, &compose.limits)) {
+        qw_report_destroy(report);
+        return QW_EXIT_USAGE;
+    }
+    if (qw_cli_open_sink(options->output, options->overwrite, &sink, &error) !=
+        QW_STATUS_OK) {
+        qw_report_set_error(report, &error);
+        qw_cli_report_error(report, "cannot open the output");
+        qw_report_destroy(report);
+        return qw_cli_status_to_exit(QW_STATUS_ERR_IO);
+    }
+    status = qw_pdf_merge(options->inputs, options->input_count, &compose,
+                          &sink, report);
+    status = qw_cli_finish_sink(&sink, status);
+    exit_code = qw_cli_status_to_exit(status);
+    if (status != QW_STATUS_OK) {
+        qw_cli_report_error(report, "merge failed");
+    }
+    qw_cli_report_notes(report);
+    if (options->mode_json) {
+        qw_cli_print_report_json(report, status);
+    }
+    qw_report_destroy(report);
+    return exit_code;
+}
+
+static int qw_cli_run_split(const QwCliOptions *options) {
+    QwReport *report = qw_report_create();
+    QwPdfComposeOptions compose;
+    QwSink sink;
+    QwError error;
+    size_t first_page = 0u;
+    size_t last_page = 0u;
+    int status;
+    int exit_code;
+
+    qw_error_clear(&error);
+    qw_pdf_compose_options_init(&compose);
+    if (options->pages_text != NULL) {
+        size_t zero_first = 0u;
+        size_t zero_last = 0u;
+        if (!qw_cli_parse_pages(options->pages_text, &zero_first, &zero_last)) {
+            fprintf(stderr, "error: invalid page range '%s'\n",
+                    options->pages_text);
+            qw_report_destroy(report);
+            return QW_EXIT_USAGE;
+        }
+        /* qw_cli_parse_pages yields 0-based values; the PDF compose API takes
+         * 1-based pages and "last == 0" for "through the final page". */
+        first_page = zero_first + 1u;
+        last_page = zero_last == (size_t)-1 ? 0u : zero_last + 1u;
+    }
+    if (!qw_cli_apply_limits(options, &compose.limits)) {
+        qw_report_destroy(report);
+        return QW_EXIT_USAGE;
+    }
+    if (qw_cli_open_sink(options->output, options->overwrite, &sink, &error) !=
+        QW_STATUS_OK) {
+        qw_report_set_error(report, &error);
+        qw_cli_report_error(report, "cannot open the output");
+        qw_report_destroy(report);
+        return qw_cli_status_to_exit(QW_STATUS_ERR_IO);
+    }
+    status = qw_pdf_split(options->input, first_page, last_page, &compose, &sink,
+                          report);
+    status = qw_cli_finish_sink(&sink, status);
+    exit_code = qw_cli_status_to_exit(status);
+    if (status != QW_STATUS_OK) {
+        qw_cli_report_error(report, "split failed");
+    }
+    qw_cli_report_notes(report);
+    if (options->mode_json) {
+        qw_cli_print_report_json(report, status);
+    }
+    qw_report_destroy(report);
+    return exit_code;
+}
+#endif
 
 /* ------------------------------------------------------------ discovery -- */
 
@@ -1273,6 +1378,67 @@ static int qw_cli_validate_verb(const char *verb, const QwCliOptions *options) {
         }
         if (options->mode_text || options->mode_metadata) {
             fprintf(stderr, "error: convert accepts --json only\n");
+            return 0;
+        }
+        if (options->output != NULL && strcmp(options->output, "-") == 0 &&
+            options->mode_json) {
+            fprintf(stderr,
+                    "error: -o - and --json both need stdout; write the file "
+                    "first or drop one of them\n");
+            return 0;
+        }
+        return 1;
+    }
+    if (strcmp(verb, "merge") == 0) {
+        if (options->input_count == 0) {
+            fprintf(stderr, "error: merge needs at least one INPUT\n");
+            return 0;
+        }
+        if (options->has_target &&
+            (options->target == NULL || strcmp(options->target, "pdf") != 0)) {
+            fprintf(stderr, "error: merge always writes PDF; drop --to\n");
+            return 0;
+        }
+        if (options->has_profile) {
+            fprintf(stderr,
+                    "error: --profile is not supported by merge or split\n");
+            return 0;
+        }
+        if (options->has_repair || options->has_pages || options->has_format ||
+            options->has_view || options->mode_text || options->mode_metadata) {
+            fprintf(stderr,
+                    "error: merge accepts --limits, -o, --overwrite and --json "
+                    "only\n");
+            return 0;
+        }
+        if (options->output != NULL && strcmp(options->output, "-") == 0 &&
+            options->mode_json) {
+            fprintf(stderr,
+                    "error: -o - and --json both need stdout; write the file "
+                    "first or drop one of them\n");
+            return 0;
+        }
+        return 1;
+    }
+    if (strcmp(verb, "split") == 0) {
+        if (options->input_count != 1) {
+            fprintf(stderr, "error: split needs exactly one INPUT\n");
+            return 0;
+        }
+        if (options->has_target) {
+            fprintf(stderr, "error: split always writes PDF; drop --to\n");
+            return 0;
+        }
+        if (options->has_profile) {
+            fprintf(stderr,
+                    "error: --profile is not supported by merge or split\n");
+            return 0;
+        }
+        if (options->has_repair || options->has_format || options->has_view ||
+            options->mode_text || options->mode_metadata) {
+            fprintf(stderr,
+                    "error: split accepts --pages, --limits, -o, --overwrite "
+                    "and --json only\n");
             return 0;
         }
         if (options->output != NULL && strcmp(options->output, "-") == 0 &&
@@ -1438,18 +1604,31 @@ static int qw_cli_main(int argc, char **argv) {
     }
     verb = argv[1];
     if (!qw_cli_validate_verb(verb, &options)) {
+        free((void *)options.inputs);
         return QW_EXIT_USAGE;
     }
-    if (strcmp(verb, "read") == 0) {
-        return qw_cli_run_read(&options);
+    {
+        int code;
+        if (strcmp(verb, "read") == 0) {
+            code = qw_cli_run_read(&options);
+        } else if (strcmp(verb, "convert") == 0) {
+            code = qw_cli_run_convert(&options);
+        } else if (strcmp(verb, "write") == 0) {
+            code = qw_cli_run_write(&options);
+        }
+#if QUIREWISE_WITH_PDF
+        else if (strcmp(verb, "merge") == 0) {
+            code = qw_cli_run_merge(&options);
+        } else if (strcmp(verb, "split") == 0) {
+            code = qw_cli_run_split(&options);
+        }
+#endif
+        else {
+            code = QW_EXIT_USAGE;
+        }
+        free((void *)options.inputs);
+        return code;
     }
-    if (strcmp(verb, "convert") == 0) {
-        return qw_cli_run_convert(&options);
-    }
-    if (strcmp(verb, "write") == 0) {
-        return qw_cli_run_write(&options);
-    }
-    return QW_EXIT_USAGE;
 }
 
 #if defined(_WIN32)

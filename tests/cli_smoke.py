@@ -7,6 +7,7 @@ import json
 import os
 import struct
 import zipfile
+import zlib
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,133 @@ def run(binary, args, stdin=None, cwd=None):
         stderr=subprocess.PIPE,
     )
 
+
+
+def png_encode_gray8(width, height, pixels):
+    """Minimal PNG writer used by the bilevel image checks."""
+    raw = bytearray()
+    for row in range(height):
+        raw.append(0)
+        raw.extend(pixels[row * width:(row + 1) * width])
+
+    def chunk(kind, payload):
+        body = kind + payload
+        return (struct.pack(">I", len(payload)) + body +
+                struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+            chunk(b"IDAT", zlib.compress(bytes(raw), 9)) +
+            chunk(b"IEND", b""))
+
+
+def png_decode_gray8(data):
+    """Decodes 8-bit gray/RGB PNGs with the standard row filters."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    position = 8
+    width = height = 0
+    color_type = 0
+    idat = bytearray()
+    while position + 12 <= len(data):
+        length = struct.unpack(">I", data[position:position + 4])[0]
+        kind = data[position + 4:position + 8]
+        payload = data[position + 8:position + 8 + length]
+        if kind == b"IHDR":
+            width, height = struct.unpack(">II", payload[:8])
+            depth = payload[8]
+            color_type = payload[9]
+            if depth != 8 or color_type not in (0, 2):
+                raise ValueError("unsupported PNG flavour")
+        elif kind == b"IDAT":
+            idat.extend(payload)
+        position += 12 + length
+    channels = 1 if color_type == 0 else 3
+    raw = zlib.decompress(bytes(idat))
+    stride = width * channels
+    out = bytearray(width * height)
+    previous = bytearray(stride)
+    offset = 0
+    for row in range(height):
+        filter_type = raw[offset]
+        offset += 1
+        line = bytearray(raw[offset:offset + stride])
+        offset += stride
+        for index in range(stride):
+            left = line[index - channels] if index >= channels else 0
+            up = previous[index]
+            up_left = previous[index - channels] if index >= channels else 0
+            if filter_type == 0:
+                value = line[index]
+            elif filter_type == 1:
+                value = (line[index] + left) & 0xFF
+            elif filter_type == 2:
+                value = (line[index] + up) & 0xFF
+            elif filter_type == 3:
+                value = (line[index] + ((left + up) // 2)) & 0xFF
+            elif filter_type == 4:
+                probe = left + up - up_left
+                pa = abs(probe - left)
+                pb = abs(probe - up)
+                pc = abs(probe - up_left)
+                predictor = left if pa <= pb and pa <= pc else (
+                    up if pb <= pc else up_left)
+                value = (line[index] + predictor) & 0xFF
+            else:
+                raise ValueError("bad PNG filter")
+            line[index] = value
+        previous = line
+        for column in range(width):
+            out[row * width + column] = line[column * channels]
+    return width, height, bytes(out)
+
+
+SYMBOL_JBIG2_HEX = (
+    "0000000030000100000013000000840000000e0000000000000000010000"
+    "0000000100010100000064080002ff00000008000000083a48378aacb406"
+    "30e091ea7be5641dfe6dbff0458dbddb2091ce6d7074e6f3914f6e2f68bb"
+    "e02f6ceb6b85e228d25453121e91d1ce4a4421813cd28b9d43ff2ad018b3"
+    "31c9c1f34f5fbb375f6037a2ef8ab953dc341bffac000000020720010100"
+    "000026000000840000000e000000000000000000000400000009e8d09ef9"
+    "daf0877061c539fabfffac")
+SYMBOL_PBM_HEX = (
+    "0ff3fe07fc07e81f0001ffcffe1e3c7ff000808100400818208001084202"
+    "041042100080808040100840400108420202204210008080804010004020"
+    "010842000220421000808080402000002001084210014042100080810040"
+    "2000002000080210008002000080fe004020000040000803f00080020000"
+    "80818040200001800008021001400200c08080404020fc06000008021002"
+    "200200808080404020080800000802010220020080808040403008100000"
+    "080201041002008080804040100820000008020108080200410080804008"
+    "18402000080201080802003e03ff07fc07e07fe0003e0fff1e1e0f80")
+
+
+def build_jbig2_pdf_bytes(stream, width, height):
+    content = b"q %d 0 0 %d 0 0 cm /Im0 Do Q\n" % (width, height)
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+        b"/Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>" %
+        (width, height),
+        b"<< /Length %d >>\nstream\n" % len(content) + content +
+        b"\nendstream",
+        b"<< /Type /XObject /Subtype /Image /Width %d /Height %d "
+        b"/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode "
+        b"/DecodeParms << /BlackIs1 true >> /Length %d >>\nstream\n" %
+        (width, height, len(stream)) + stream + b"\nendstream",
+    ]
+    payload = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, obj in enumerate(objects, start=1):
+        offsets.append(len(payload))
+        payload += b"%d 0 obj\n" % index + obj + b"\nendobj\n"
+    xref = len(payload)
+    payload += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    for offset in offsets:
+        payload += b"%010d 00000 n \n" % offset
+    payload += (b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n"
+                b"%%%%EOF\n" % (len(objects) + 1, xref))
+    return bytes(payload)
 
 def main():
     if len(sys.argv) != 3:
@@ -966,6 +1094,219 @@ def main():
               "capabilities list the pdf write target")
     except Exception as exc:  # noqa: BLE001 - smoke test
         check(False, "capabilities are well formed for pdf: %r" % (exc,))
+
+    # 30. Failed output operations never create or replace the target file.
+    #     The atomic file sink must be aborted, not committed, on failure.
+
+    failed_target = os.path.join(work, "failed-target.odt")
+    result = run(binary, ["convert", docx_path, "--to", "odt", "-o", failed_target])
+    check(result.returncode == 3, "convert to an unsupported target exits 3")
+    check(not os.path.exists(failed_target),
+          "failed convert leaves no output file")
+
+    keep_path = os.path.join(work, "keep-me.txt")
+    with open(keep_path, "wb") as handle:
+        handle.write(b"KEEP")
+    result = run(binary, ["convert", docx_path, "--to", "odt", "-o", keep_path,
+                          "--overwrite"])
+    check(result.returncode == 3, "failed overwrite convert exits 3")
+    if os.path.exists(keep_path):
+        with open(keep_path, "rb") as handle:
+            check(handle.read() == b"KEEP",
+                  "failed convert does not replace an existing file")
+    else:
+        check(False, "failed convert removed the existing target file")
+
+    bad_ir = os.path.join(work, "bad-ir.json")
+    with open(bad_ir, "w", encoding="utf-8") as handle:
+        handle.write("{\"not\": \"a document\"}")
+    bad_ir_out = os.path.join(work, "bad-ir.pdf")
+    result = run(binary, ["write", bad_ir, "--to", "pdf", "-o", bad_ir_out])
+    check(result.returncode != 0, "write of invalid IR fails")
+    check(not os.path.exists(bad_ir_out),
+          "failed write leaves no output file")
+
+    bad_input = os.path.join(work, "not-a-pdf.pdf")
+    with open(bad_input, "wb") as handle:
+        handle.write(b"this is not a pdf")
+    bad_read_out = os.path.join(work, "bad-read.json")
+    result = run(binary, ["read", bad_input, "-o", bad_read_out])
+    check(result.returncode != 0, "read of an undecodable file fails")
+    check(not os.path.exists(bad_read_out),
+          "failed read leaves no output file")
+
+    leftovers = [name for name in os.listdir(work) if ".qwtmp-" in name]
+    check(not leftovers,
+          "failed operations leave no temporary files: %r" % (leftovers,))
+
+    # 31. Object-level PDF composition: merge and split keep page content.
+
+    merged_pdf = os.path.join(work, "merged.pdf")
+    result = run(binary, ["merge", pdf_path, columns_path, "-o", merged_pdf])
+    check(result.returncode == 0, "merge exits 0: " + result.stderr.decode("utf-8", "replace"))
+    if os.path.exists(merged_pdf):
+        result = run(binary, ["read", merged_pdf, "--metadata"])
+        check(result.returncode == 0, "merged pdf reads back")
+        if result.returncode == 0:
+            try:
+                metadata = json.loads(result.stdout.decode("utf-8"))
+                check(metadata.get("page_count") == 2, "merged pdf has 2 pages")
+            except Exception as exc:  # noqa: BLE001 - smoke test
+                check(False, "merged metadata parses: %r" % (exc,))
+        merged_again = os.path.join(work, "merged-again.pdf")
+        result = run(binary, ["merge", pdf_path, columns_path, "-o", merged_again])
+        check(result.returncode == 0, "second merge exits 0")
+        if os.path.exists(merged_again):
+            with open(merged_pdf, "rb") as handle:
+                first_bytes = handle.read()
+            with open(merged_again, "rb") as handle:
+                check(first_bytes == handle.read(), "merge is deterministic")
+
+    split_pdf = os.path.join(work, "split.pdf")
+    result = run(binary, ["split", merged_pdf, "--pages", "2-2", "-o", split_pdf])
+    check(result.returncode == 0, "split exits 0: " + result.stderr.decode("utf-8", "replace"))
+    if os.path.exists(split_pdf):
+        result = run(binary, ["read", split_pdf, "--metadata"])
+        if result.returncode == 0:
+            try:
+                metadata = json.loads(result.stdout.decode("utf-8"))
+                check(metadata.get("page_count") == 1, "split pdf has 1 page")
+            except Exception as exc:  # noqa: BLE001 - smoke test
+                check(False, "split metadata parses: %r" % (exc,))
+        split_text = os.path.join(work, "split.txt")
+        result = run(binary, ["convert", split_pdf, "--to", "txt", "-o", split_text])
+        if result.returncode == 0 and os.path.exists(split_text):
+            with open(split_text, "rb") as handle:
+                text = handle.read()
+            check(b"Left one" in text and b"Hello PDF" not in text,
+                  "split keeps the selected page content: %r" % (text,))
+
+    bad_split = os.path.join(work, "bad-split.pdf")
+    result = run(binary, ["split", merged_pdf, "--pages", "9-9", "-o", bad_split])
+    check(result.returncode != 0, "out-of-range split fails")
+    check(not os.path.exists(bad_split), "out-of-range split leaves no file")
+
+    # 32. Bilevel images: CCITT embedding and a pixel-exact round trip.
+
+    scan_width, scan_height = 128, 64
+    scan_pixels = bytearray(scan_width * scan_height)
+    for y in range(scan_height):
+        for x in range(scan_width):
+            ink = (x // 7 + y // 3) % 4 == 0 or (x * y) % 53 == 0
+            scan_pixels[y * scan_width + x] = 0 if ink else 255
+    scan_png = os.path.join(work, "scan-bilevel.png")
+    with open(scan_png, "wb") as handle:
+        handle.write(png_encode_gray8(scan_width, scan_height, scan_pixels))
+    scan_pdf = os.path.join(work, "scan-bilevel.pdf")
+    result = run(binary, ["convert", scan_png, "--to", "pdf", "-o", scan_pdf])
+    check(result.returncode == 0, "bilevel png converts to pdf: " +
+          result.stderr.decode("utf-8", "replace"))
+    if os.path.exists(scan_pdf):
+        with open(scan_pdf, "rb") as handle:
+            texture = handle.read()
+        uses_ccitt = b"/CCITTFaxDecode" in texture
+        uses_jbig2 = b"/JBIG2Decode" in texture
+        check(uses_ccitt or uses_jbig2,
+              "bilevel image uses a bitonal filter (CCITT or JBIG2)")
+        check(len(texture) < scan_width * scan_height * 3,
+              "bitonal compression beats a raw bitmap: %d bytes" % len(texture))
+        back_png = os.path.join(work, "scan-back.png")
+        result = run(binary, ["convert", scan_pdf, "--to", "png", "-o", back_png])
+        check(result.returncode == 0, "ccitt pdf converts back to png")
+        if os.path.exists(back_png):
+            with open(back_png, "rb") as handle:
+                decoded = png_decode_gray8(handle.read())
+            check(decoded[0] == scan_width and decoded[1] == scan_height,
+                  "round-trip dimensions")
+            check(decoded[2] == bytes(scan_pixels),
+                  "bitonal round trip is pixel exact")
+        pdfa_scan = os.path.join(work, "scan-bilevel-pdfa.pdf")
+        result = run(binary, ["convert", scan_png, "--to", "pdf", "--profile",
+                              "pdf/a-2b", "-o", pdfa_scan])
+        check(result.returncode == 0, "bilevel png converts to PDF/A-2b")
+        if os.path.exists(pdfa_scan):
+            with open(pdfa_scan, "rb") as handle:
+                pdfa_texture = handle.read()
+            check(b"<pdfaid:part>2</pdfaid:part>" in pdfa_texture,
+                  "PDF/A-2b identification in XMP")
+            check(b"/CCITTFaxDecode" in pdfa_texture,
+                  "PDF/A keeps the CCITT image")
+
+    # 32b. A larger sparse page picks JBIG2 and still round-trips exactly.
+
+    big_width, big_height = 400, 240
+    big_pixels = bytearray([255]) * (big_width * big_height)
+    for y in range(20, big_height, 40):
+        for x in range(10, big_width - 10):
+            big_pixels[y * big_width + x] = 0
+    for y in range(big_height):
+        big_pixels[y * big_width + (y % big_width)] = 0
+    big_png = os.path.join(work, "scan-big.png")
+    with open(big_png, "wb") as handle:
+        handle.write(png_encode_gray8(big_width, big_height, big_pixels))
+    big_pdf = os.path.join(work, "scan-big.pdf")
+    result = run(binary, ["convert", big_png, "--to", "pdf", "-o", big_pdf])
+    check(result.returncode == 0, "large bilevel png converts to pdf")
+    if os.path.exists(big_pdf):
+        with open(big_pdf, "rb") as handle:
+            big_texture = handle.read()
+        check(b"/JBIG2Decode" in big_texture,
+              "large sparse scan is stored as JBIG2Decode")
+        check(b"/CCITTFaxDecode" not in big_texture,
+              "large sparse scan is not double-encoded as CCITT")
+        big_back = os.path.join(work, "scan-big-back.png")
+        result = run(binary, ["convert", big_pdf, "--to", "png", "-o", big_back])
+        check(result.returncode == 0, "jbig2 pdf converts back to png")
+        if os.path.exists(big_back):
+            with open(big_back, "rb") as handle:
+                big_decoded = png_decode_gray8(handle.read())
+            check(big_decoded[0] == big_width and big_decoded[1] == big_height,
+                  "jbig2 round-trip dimensions")
+            check(big_decoded[2] == bytes(big_pixels),
+                  "jbig2 round trip is pixel exact")
+
+    # 33. PDF/A profiles are exposed for 1b, 2b and 3b.
+
+    for profile, part in (("pdf/a-1b", b"1"), ("pdf/a-2b", b"2"),
+                          ("pdf/a-3b", b"3")):
+        target = os.path.join(work, "profile-%s.pdf" % part.decode())
+        result = run(binary, ["convert", docx_path, "--to", "pdf", "--profile",
+                              profile, "-o", target])
+        check(result.returncode == 0, "profile %s exits 0" % profile)
+        if os.path.exists(target):
+            with open(target, "rb") as handle:
+                texture = handle.read()
+            check(b"<pdfaid:part>" + part + b"</pdfaid:part>" in texture,
+                  "profile %s writes its pdfaid part" % profile)
+            check(b"/OutputIntent" in texture,
+                  "profile %s writes an output intent" % profile)
+
+    # 34. JBIG2 symbol dictionary + text region decode through the CLI.
+
+    symbol_width, symbol_height = 132, 14
+    symbol_stream = bytes.fromhex(SYMBOL_JBIG2_HEX)
+    symbol_expected = bytes.fromhex(SYMBOL_PBM_HEX)
+    symbol_pdf = os.path.join(work, "jbig2-symbol.pdf")
+    with open(symbol_pdf, "wb") as handle:
+        handle.write(build_jbig2_pdf_bytes(symbol_stream, symbol_width,
+                                           symbol_height))
+    symbol_png = os.path.join(work, "jbig2-symbol.png")
+    result = run(binary, ["convert", symbol_pdf, "--to", "png",
+                          "-o", symbol_png])
+    check(result.returncode == 0, "symbol-dict pdf converts to png")
+    if os.path.exists(symbol_png):
+        with open(symbol_png, "rb") as handle:
+            decoded = png_decode_gray8(handle.read())
+        check(decoded[0] == symbol_width and decoded[1] == symbol_height,
+              "symbol-dict png dimensions")
+        stride = (symbol_width + 7) // 8
+        packed = bytearray(stride * symbol_height)
+        for y in range(symbol_height):
+            for x in range(symbol_width):
+                if decoded[2][y * symbol_width + x] < 128:
+                    packed[y * stride + x // 8] |= 0x80 >> (x % 8)
+        check(bytes(packed) == symbol_expected,
+              "symbol-dict text region decodes pixel exactly")
 
     if FAILURES:
         print("%d CLI check(s) failed" % len(FAILURES))

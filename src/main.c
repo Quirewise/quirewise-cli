@@ -79,7 +79,7 @@
 #endif
 
 #define QW_CLI_NAME "quirewise"
-#define QW_CLI_VERSION "0.5.0"
+#define QW_CLI_VERSION "0.8.0"
 
 /* Exit codes are part of the CLI contract (docs/plan/v0.4/CLI_SURFACE.md §4). */
 enum {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(QuirewiseCli VERSION 0.8.0 LANGUAGES C)
+project(QuirewiseCli VERSION 0.9.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 include(CTest)
@@ -161,6 +161,10 @@ endif()
 
 add_executable(quirewise src/main.c)
 target_compile_features(quirewise PRIVATE c_std_11)
+if(QUIREWISE_PRODUCT_VERSION)
+    target_compile_definitions(quirewise PRIVATE
+        QW_CLI_VERSION="${QUIREWISE_PRODUCT_VERSION}")
+endif()
 target_link_libraries(quirewise PRIVATE Quirewise::Core Quirewise::Txt)
 if(TARGET Quirewise::Pdf)
     target_link_libraries(quirewise PRIVATE Quirewise::Pdf)

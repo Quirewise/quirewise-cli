@@ -175,7 +175,7 @@ def main():
     # 1. version and help
     result = run(binary, ["--version"])
     check(result.returncode == 0, "version exits 0")
-    check(b"0.8.0" in result.stdout, "version mentions 0.8.0")
+    check(b"0.9.0" in result.stdout, "version mentions 0.9.0")
 
     result = run(binary, ["--help"])
     check(result.returncode == 0, "help exits 0")

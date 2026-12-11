@@ -5,6 +5,7 @@ Usage: python cli_smoke.py <path-to-quirewise.exe> <work-dir>
 
 import json
 import os
+import re
 import struct
 import zipfile
 import zlib
@@ -175,7 +176,8 @@ def main():
     # 1. version and help
     result = run(binary, ["--version"])
     check(result.returncode == 0, "version exits 0")
-    check(b"0.9.0" in result.stdout, "version mentions 0.9.0")
+    check(re.search(rb"quirewise\s+\d+\.\d+\.\d+", result.stdout) is not None,
+          "version mentions a semantic version")
 
     result = run(binary, ["--help"])
     check(result.returncode == 0, "help exits 0")

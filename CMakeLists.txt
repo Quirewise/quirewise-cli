@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(QuirewiseCli VERSION 0.10.0 LANGUAGES C)
+project(QuirewiseCli VERSION 0.11.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 include(CTest)
@@ -248,6 +248,9 @@ if(BUILD_TESTING)
         add_test(NAME quirewise_cli_smoke
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_smoke.py"
                     "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/smoke")
+        add_test(NAME quirewise_cli_text_scale
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_text_scale.py"
+                    "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/text-scale")
     else()
         message(STATUS "Python3 not found; quirewise_cli_smoke is skipped")
     endif()

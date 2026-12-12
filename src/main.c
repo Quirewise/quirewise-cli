@@ -863,6 +863,7 @@ static int qw_cli_run_read(const QwCliOptions *options) {
     read_options.password = options->password;
     read_options.source_path = options->input;
     read_options.metadata_only = options->mode_metadata;
+    read_options.text_only = options->mode_text;
     if (options->repair_text != NULL &&
         !qw_cli_parse_repair(options->repair_text,
                              &read_options.repair_level)) {

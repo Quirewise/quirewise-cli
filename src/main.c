@@ -118,6 +118,7 @@ static void qw_cli_usage(FILE *out) {
             "  -o, --out, --output FILE  write output to FILE (default stdout)\n"
             "      --json                emit the IR v1 JSON document (default)\n"
             "      --text                emit plain text (uses the txt writer)\n"
+            "      --no-glyph-images     omit rasterised glyph fallback images\n"
             "      --metadata            emit document metadata as JSON\n"
             "      --format FMT          format hint used when magic cannot decide\n"
             "      --repair R1|R2|R3     repair mode of the read path\n"
@@ -375,6 +376,7 @@ typedef struct QwCliOptions {
     int mode_json;
     int mode_text;
     int mode_metadata;
+    int no_glyph_images;
     int has_output;
     int has_target;
     int has_format;
@@ -572,6 +574,8 @@ static int qw_cli_parse_options(int argc, char **argv, QwCliOptions *options) {
             options->mode_json = 1;
         } else if (strcmp(name, "--text") == 0) {
             options->mode_text = 1;
+        } else if (strcmp(name, "--no-glyph-images") == 0) {
+            options->no_glyph_images = 1;
         } else if (strcmp(name, "--metadata") == 0) {
             options->mode_metadata = 1;
         } else if (strcmp(name, "--overwrite") == 0) {
@@ -864,6 +868,7 @@ static int qw_cli_run_read(const QwCliOptions *options) {
     read_options.source_path = options->input;
     read_options.metadata_only = options->mode_metadata;
     read_options.text_only = options->mode_text;
+    read_options.skip_glyph_images = options->no_glyph_images;
     if (options->repair_text != NULL &&
         !qw_cli_parse_repair(options->repair_text,
                              &read_options.repair_level)) {

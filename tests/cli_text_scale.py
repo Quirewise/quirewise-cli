@@ -48,7 +48,26 @@ def main() -> int:
     if elapsed > 15.0:
         print(f"read --text took {elapsed:.1f}s for {len(paragraphs)} paragraphs")
         return 1
-    print(f"cli_text_scale: ok ({elapsed:.2f}s, {len(text)} bytes)")
+    no_glyph = work / "scale-noglyph.json"
+    started = time.perf_counter()
+    json_run = subprocess.run([binary, "read", str(pdf), "--json",
+                               "--no-glyph-images", "-o", str(no_glyph),
+                               "--overwrite"],
+                              capture_output=True, text=True)
+    json_elapsed = time.perf_counter() - started
+    if json_run.returncode != 0:
+        print(f"read --json --no-glyph-images failed: "
+              f"{json_run.stderr.strip()}")
+        return 1
+    payload = no_glyph.read_bytes()
+    if b'"type": "image"' in payload:
+        print("no-glyph JSON still contains image blocks")
+        return 1
+    if len(payload) > 64 * 1024 * 1024:
+        print(f"no-glyph JSON is unexpectedly large: {len(payload)} bytes")
+        return 1
+    print(f"cli_text_scale: ok ({elapsed:.2f}s text, "
+          f"{json_elapsed:.2f}s no-glyph json, {len(payload)} bytes)")
     return 0
 
 

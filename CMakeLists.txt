@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(QuirewiseCli VERSION 0.11.0 LANGUAGES C)
+project(QuirewiseCli VERSION 0.12.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 include(CTest)

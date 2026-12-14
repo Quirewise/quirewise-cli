@@ -1464,7 +1464,7 @@ static int qw_cli_validate_verb(const char *verb, const QwCliOptions *options) {
 
 static int qw_cli_main(int argc, char **argv) {
     QwError error;
-    QwCliOptions options;
+    QwCliOptions options = {0};
     const char *verb;
 
     if (argc < 2) {
@@ -1595,8 +1595,8 @@ static int qw_cli_main(int argc, char **argv) {
         return qw_cli_list_providers();
     }
 
-    memset(&options, 0, sizeof(options));
     if (!qw_cli_parse_options(argc - 2, argv + 2, &options)) {
+        free((void *)options.inputs);
         return QW_EXIT_USAGE;
     }
     /* The extension is only a hint: magic detection always wins when a provider

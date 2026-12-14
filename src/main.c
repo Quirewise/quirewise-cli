@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "quirewise/core/core.h"
+#include "cli_private.h"
 #include "quirewise/txt/txt.h"
 #if QUIREWISE_WITH_PDF
 #include "quirewise/pdf/pdf.h"
@@ -83,19 +84,6 @@
 #  define QW_CLI_VERSION "0.9.0"
 #endif
 
-/* Exit codes are part of the CLI contract (docs/plan/v0.4/CLI_SURFACE.md §4). */
-enum {
-    QW_EXIT_OK = 0,
-    QW_EXIT_USAGE = 2,
-    QW_EXIT_UNSUPPORTED = 3,
-    QW_EXIT_FORMAT = 4,
-    QW_EXIT_IO = 5,
-    QW_EXIT_RESOURCE = 6,
-    QW_EXIT_INTERNAL = 7,
-    QW_EXIT_CANCELLED = 8,
-    QW_EXIT_SECURITY = 9
-};
-
 static int g_quiet;
 
 /* ------------------------------------------------------------- helpers --- */
@@ -147,7 +135,7 @@ static void qw_cli_usage(FILE *out) {
             "            6 resource, 7 internal, 8 cancelled, 9 security.\n");
 }
 
-static int qw_cli_status_to_exit(int status) {
+QW_CLI_LOCAL int qw_cli_status_to_exit(int status) {
     QwErrorCategory category = qw_status_category((QwStatus)status);
     switch (category) {
     case QW_CATEGORY_NONE:
@@ -171,7 +159,7 @@ static int qw_cli_status_to_exit(int status) {
     }
 }
 
-static void qw_cli_report_error(const QwReport *report, const char *fallback) {
+QW_CLI_LOCAL void qw_cli_report_error(const QwReport *report, const char *fallback) {
     const QwError *error = qw_report_error(report);
     if (error != NULL && error->status != QW_STATUS_OK) {
         fprintf(stderr, "error: %s: %s\n",
@@ -188,7 +176,7 @@ static void qw_cli_report_error(const QwReport *report, const char *fallback) {
     fprintf(stderr, "error: unknown: %s\n", fallback);
 }
 
-static void qw_cli_report_notes(const QwReport *report) {
+QW_CLI_LOCAL void qw_cli_report_notes(const QwReport *report) {
     size_t i;
     size_t count;
     if (g_quiet || report == NULL) {
@@ -347,7 +335,7 @@ static void qw_cli_report_json(const QwReport *report, int status,
                       (unsigned long long)metrics.peak_memory);
 }
 
-static void qw_cli_print_report_json(const QwReport *report, int status) {
+QW_CLI_LOCAL void qw_cli_print_report_json(const QwReport *report, int status) {
     QwBuffer buffer;
     qw_buffer_init(&buffer);
     qw_cli_report_json(report, status, &buffer);
@@ -358,34 +346,7 @@ static void qw_cli_print_report_json(const QwReport *report, int status) {
 
 /* ------------------------------------------------------------- options --- */
 
-typedef struct QwCliOptions {
-    const char *input;
-    const char **inputs; /* positional inputs in order (merge uses all) */
-    size_t input_count;
-    const char *output;
-    const char *target;
-    const char *format_hint;
-    const char *password;
-    const char *view_text;
-    const char *repair_text;
-    const char *pages_text;
-    const char *limits_text;
-    const char *profile;
-    char format_buffer[32];
-    int overwrite;
-    int mode_json;
-    int mode_text;
-    int mode_metadata;
-    int no_glyph_images;
-    int has_output;
-    int has_target;
-    int has_format;
-    int has_view;
-    int has_repair;
-    int has_pages;
-    int has_profile;
-    unsigned seen;
-} QwCliOptions;
+
 
 enum {
     QW_SEEN_OUTPUT = 1u << 0,
@@ -399,7 +360,7 @@ enum {
     QW_SEEN_PASSWORD = 1u << 8
 };
 
-static int qw_cli_parse_view(const char *text, int *view) {
+QW_CLI_LOCAL int qw_cli_parse_view(const char *text, int *view) {
     if (strcmp(text, "flow") == 0) {
         *view = QW_VIEW_FLOW;
     } else if (strcmp(text, "fixed") == 0) {
@@ -414,7 +375,7 @@ static int qw_cli_parse_view(const char *text, int *view) {
     return 1;
 }
 
-static int qw_cli_parse_repair(const char *text, int *level) {
+QW_CLI_LOCAL int qw_cli_parse_repair(const char *text, int *level) {
     if (strcmp(text, "none") == 0) {
         *level = QW_REPAIR_NONE;
     } else if (strcmp(text, "R1") == 0 || strcmp(text, "r1") == 0) {
@@ -430,7 +391,7 @@ static int qw_cli_parse_repair(const char *text, int *level) {
 }
 
 /* `A-B` or `A-` with 1-based page numbers; stored 0-based and inclusive. */
-static int qw_cli_parse_pages(const char *text, size_t *first, size_t *last) {
+QW_CLI_LOCAL int qw_cli_parse_pages(const char *text, size_t *first, size_t *last) {
     const char *dash = strchr(text, '-');
     char buffer[64];
     unsigned long long start = 0;
@@ -675,7 +636,7 @@ static int qw_cli_parse_options(int argc, char **argv, QwCliOptions *options) {
     return 1;
 }
 
-static int qw_cli_validate_profile(const QwCliOptions *options,
+QW_CLI_LOCAL int qw_cli_validate_profile(const QwCliOptions *options,
                                    const char *target) {
     if (!options->has_profile) {
         return 1;
@@ -719,7 +680,7 @@ static int qw_cli_stdout_close(void *context) {
     return QW_STATUS_OK;
 }
 
-static int qw_cli_open_sink(const char *path, int overwrite, QwSink *sink,
+QW_CLI_LOCAL int qw_cli_open_sink(const char *path, int overwrite, QwSink *sink,
                             QwError *error) {
     if (path == NULL || strcmp(path, "-") == 0) {
         QwCliStdoutSink *context =
@@ -744,7 +705,7 @@ static int qw_cli_open_sink(const char *path, int overwrite, QwSink *sink,
  * write aborts the atomic file sink, so it leaves no zero-byte output and does
  * not replace an existing file (even with --overwrite).
  */
-static int qw_cli_finish_sink(QwSink *sink, int status) {
+QW_CLI_LOCAL int qw_cli_finish_sink(QwSink *sink, int status) {
     if (status != QW_STATUS_OK) {
         qw_sink_abort(sink);
         return status;
@@ -753,12 +714,9 @@ static int qw_cli_finish_sink(QwSink *sink, int status) {
                                                : QW_STATUS_ERR_IO;
 }
 
-typedef struct QwCliSource {
-    QwSource source;
-    void *buffer;
-} QwCliSource;
 
-static int qw_cli_open_source(const char *path, QwCliSource *out,
+
+QW_CLI_LOCAL int qw_cli_open_source(const char *path, QwCliSource *out,
                               QwError *error) {
     if (path == NULL) {
         return QW_STATUS_ERR_INVALID_ARGUMENT;
@@ -801,7 +759,7 @@ static int qw_cli_open_source(const char *path, QwCliSource *out,
     return QW_STATUS_OK;
 }
 
-static void qw_cli_close_source(QwCliSource *source) {
+QW_CLI_LOCAL void qw_cli_close_source(QwCliSource *source) {
     qw_source_close(&source->source);
     free(source->buffer);
     source->buffer = NULL;
@@ -809,7 +767,7 @@ static void qw_cli_close_source(QwCliSource *source) {
 
 /* ------------------------------------------------------------- metadata -- */
 
-static int qw_cli_emit_metadata(const QwDocument *document, QwSink *sink) {
+QW_CLI_LOCAL int qw_cli_emit_metadata(const QwDocument *document, QwSink *sink) {
     const QwMetadata *metadata = qw_document_metadata(document);
     const QwSourceInfo *source = qw_document_source(document);
     QwBuffer buffer;
@@ -839,483 +797,13 @@ static int qw_cli_emit_metadata(const QwDocument *document, QwSink *sink) {
 
 /* --------------------------------------------------------------- verbs --- */
 
-static int qw_cli_apply_limits(const QwCliOptions *options, QwLimits *limits) {
+QW_CLI_LOCAL int qw_cli_apply_limits(const QwCliOptions *options, QwLimits *limits) {
     if (options->limits_text != NULL &&
         !qw_cli_parse_limits(options->limits_text, limits)) {
         fprintf(stderr, "error: invalid limits '%s'\n", options->limits_text);
         return 0;
     }
     return 1;
-}
-
-static int qw_cli_run_read(const QwCliOptions *options) {
-    QwReadOptions read_options;
-    QwCliSource source;
-    QwDocument *document = NULL;
-    QwReport *report = qw_report_create();
-    QwSink sink;
-    QwError error;
-    QwBuffer output;
-    int status;
-    int exit_code;
-    size_t page_first = 0;
-    size_t page_last = 0;
-
-    qw_error_clear(&error);
-    qw_read_options_init(&read_options);
-    read_options.format_hint = options->format_hint;
-    read_options.password = options->password;
-    read_options.source_path = options->input;
-    read_options.metadata_only = options->mode_metadata;
-    read_options.text_only = options->mode_text;
-    read_options.skip_glyph_images = options->no_glyph_images;
-    if (options->repair_text != NULL &&
-        !qw_cli_parse_repair(options->repair_text,
-                             &read_options.repair_level)) {
-        fprintf(stderr, "error: unknown repair level '%s'\n",
-                options->repair_text);
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    if (options->pages_text != NULL) {
-        if (!qw_cli_parse_pages(options->pages_text, &page_first, &page_last)) {
-            fprintf(stderr, "error: invalid page range '%s'\n",
-                    options->pages_text);
-            qw_report_destroy(report);
-            return QW_EXIT_USAGE;
-        }
-        read_options.page_first = page_first;
-        read_options.page_last = page_last;
-        read_options.has_page_range = 1;
-    }
-    if (!qw_cli_apply_limits(options, &read_options.limits)) {
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    if (options->has_view && !options->mode_text) {
-        fprintf(stderr, "error: read --view is only valid with --text\n");
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    if (options->mode_json && (options->mode_text || options->mode_metadata)) {
-        fprintf(stderr, "error: --json, --text and --metadata are exclusive\n");
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-
-    {
-        int is_directory = 0;
-        if (qw_path_is_directory(options->input, &is_directory) !=
-            QW_STATUS_OK) {
-            is_directory = 0;
-        }
-        if (is_directory) {
-            if (options->format_hint == NULL || options->format_hint[0] == '\0') {
-                fprintf(stderr,
-                        "error: directory input needs --format "
-                        "(for example --format pdg)\n");
-                qw_report_destroy(report);
-                return QW_EXIT_USAGE;
-            }
-            status = qw_read_path(options->input, &read_options, &document,
-                                  report);
-        } else {
-            status = qw_cli_open_source(options->input, &source, &error);
-            if (status != QW_STATUS_OK) {
-                qw_report_set_error(report, &error);
-                qw_cli_report_error(report, "cannot open the input");
-                qw_report_destroy(report);
-                return qw_cli_status_to_exit(status);
-            }
-            status = qw_read(&source.source, &read_options, &document, report);
-            qw_cli_close_source(&source);
-        }
-    }
-    if (status != QW_STATUS_OK) {
-        qw_cli_report_error(report, "read failed");
-        qw_report_destroy(report);
-        return qw_cli_status_to_exit(status);
-    }
-
-    qw_buffer_init(&output);
-    if (options->mode_metadata) {
-        if (qw_cli_open_sink(options->output, options->overwrite, &sink,
-                             &error) != QW_STATUS_OK) {
-            qw_report_set_error(report, &error);
-            qw_cli_report_error(report, "cannot open the output");
-            status = QW_STATUS_ERR_IO;
-        } else {
-            status = qw_cli_emit_metadata(document, &sink);
-            status = qw_cli_finish_sink(&sink, status);
-        }
-    } else if (options->mode_text) {
-        if (qw_cli_open_sink(options->output, options->overwrite, &sink,
-                             &error) != QW_STATUS_OK) {
-            qw_report_set_error(report, &error);
-            qw_cli_report_error(report, "cannot open the output");
-            status = QW_STATUS_ERR_IO;
-        } else {
-            status = qw_write(document, "txt", NULL, &sink, report);
-            status = qw_cli_finish_sink(&sink, status);
-        }
-    } else {
-        status = qw_document_serialize(document, QW_IR_FORMAT_JSON, &output);
-        if (status == QW_STATUS_OK) {
-            if (qw_cli_open_sink(options->output, options->overwrite, &sink,
-                                 &error) != QW_STATUS_OK) {
-                qw_report_set_error(report, &error);
-                qw_cli_report_error(report, "cannot open the output");
-                status = QW_STATUS_ERR_IO;
-            } else {
-                if (qw_sink_write_all(&sink, output.data, output.size) !=
-                    QW_STATUS_OK) {
-                    status = QW_STATUS_ERR_IO;
-                }
-                status = qw_cli_finish_sink(&sink, status);
-            }
-        }
-        qw_buffer_free(&output);
-    }
-
-    exit_code = qw_cli_status_to_exit(status);
-    if (status != QW_STATUS_OK) {
-        qw_cli_report_error(report, "read failed");
-    }
-    qw_cli_report_notes(report);
-    if (options->mode_json && options->mode_text == 0 &&
-        options->mode_metadata == 0) {
-        /* `read --json` already used stdout for the document. */
-    }
-    qw_report_destroy(report);
-    qw_document_free(document);
-    return exit_code;
-}
-
-static int qw_cli_load_document(const char *path, QwDocument **out_document) {
-    QwCliSource source;
-    QwBuffer buffer;
-    QwLimits limits;
-    QwError error;
-    QwSource memory;
-    int status;
-
-    qw_error_clear(&error);
-    qw_buffer_init(&buffer);
-    qw_limits_init(&limits);
-    status = qw_cli_open_source(path, &source, &error);
-    if (status != QW_STATUS_OK) {
-        fprintf(stderr, "error: cannot open IR JSON '%s'\n", path);
-        return status;
-    }
-    status = qw_source_read_all(&source.source, &buffer, &limits, &error);
-    qw_cli_close_source(&source);
-    if (status != QW_STATUS_OK) {
-        qw_buffer_free(&buffer);
-        fprintf(stderr, "error: cannot read IR JSON '%s'\n", path);
-        return status;
-    }
-    status = qw_source_memory(buffer.data, buffer.size, &memory);
-    if (status == QW_STATUS_OK) {
-        status = qw_document_parse(buffer.data, buffer.size, out_document,
-                                   &error);
-        qw_source_close(&memory);
-    }
-    qw_buffer_free(&buffer);
-    if (status != QW_STATUS_OK) {
-        fprintf(stderr, "error: %s: %s\n",
-                error.code[0] != '\0' ? error.code : "json",
-                error.message[0] != '\0' ? error.message : "cannot parse IR JSON");
-        return status;
-    }
-    return QW_STATUS_OK;
-}
-
-static int qw_cli_run_convert(const QwCliOptions *options) {
-    QwConvertOptions convert_options;
-    QwCliSource source;
-    QwSink sink;
-    QwReport *report = qw_report_create();
-    QwError error;
-    size_t page_first = 0;
-    size_t page_last = 0;
-    int status;
-    int exit_code;
-
-    if (!qw_cli_validate_profile(options, options->target)) {
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    qw_error_clear(&error);
-    qw_convert_options_init(&convert_options);
-    convert_options.format_hint = options->format_hint;
-    convert_options.password = options->password;
-    convert_options.source_path = options->input;
-    convert_options.overwrite = options->overwrite;
-    convert_options.profile = options->profile;
-    if (options->repair_text != NULL &&
-        !qw_cli_parse_repair(options->repair_text,
-                             &convert_options.repair_level)) {
-        fprintf(stderr, "error: unknown repair level '%s'\n",
-                options->repair_text);
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    if (options->pages_text != NULL) {
-        if (!qw_cli_parse_pages(options->pages_text, &page_first, &page_last)) {
-            fprintf(stderr, "error: invalid page range '%s'\n",
-                    options->pages_text);
-            qw_report_destroy(report);
-            return QW_EXIT_USAGE;
-        }
-        convert_options.page_first = page_first;
-        convert_options.page_last = page_last;
-        convert_options.has_page_range = 1;
-    }
-    if (!qw_cli_apply_limits(options, &convert_options.limits)) {
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    if (options->view_text != NULL &&
-        !qw_cli_parse_view(options->view_text, &convert_options.view)) {
-        fprintf(stderr, "error: unknown view '%s'\n", options->view_text);
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-
-    {
-        int is_directory = 0;
-        if (qw_path_is_directory(options->input, &is_directory) !=
-            QW_STATUS_OK) {
-            is_directory = 0;
-        }
-        if (is_directory) {
-            if (options->format_hint == NULL || options->format_hint[0] == '\0') {
-                fprintf(stderr,
-                        "error: directory input needs --format "
-                        "(for example --format pdg)\n");
-                qw_report_destroy(report);
-                return QW_EXIT_USAGE;
-            }
-            if (qw_cli_open_sink(options->output, options->overwrite, &sink,
-                                 &error) != QW_STATUS_OK) {
-                qw_report_set_error(report, &error);
-                qw_cli_report_error(report, "cannot open the output");
-                qw_report_destroy(report);
-                return qw_cli_status_to_exit(QW_STATUS_ERR_IO);
-            }
-            status = qw_convert_path(options->input, options->target,
-                                     &convert_options, &sink, report);
-            status = qw_cli_finish_sink(&sink, status);
-        } else {
-            status = qw_cli_open_source(options->input, &source, &error);
-            if (status != QW_STATUS_OK) {
-                qw_report_set_error(report, &error);
-                qw_cli_report_error(report, "cannot open the input");
-                qw_report_destroy(report);
-                return qw_cli_status_to_exit(status);
-            }
-            if (qw_cli_open_sink(options->output, options->overwrite, &sink,
-                                 &error) != QW_STATUS_OK) {
-                qw_report_set_error(report, &error);
-                qw_cli_report_error(report, "cannot open the output");
-                qw_cli_close_source(&source);
-                qw_report_destroy(report);
-                return qw_cli_status_to_exit(QW_STATUS_ERR_IO);
-            }
-            status = qw_convert(&source.source, options->target,
-                                &convert_options, &sink, report);
-            qw_cli_close_source(&source);
-            status = qw_cli_finish_sink(&sink, status);
-        }
-    }
-    exit_code = qw_cli_status_to_exit(status);
-    if (status != QW_STATUS_OK) {
-        qw_cli_report_error(report, "convert failed");
-    }
-    qw_cli_report_notes(report);
-    if (options->mode_json) {
-        qw_cli_print_report_json(report, status);
-    }
-    qw_report_destroy(report);
-    return exit_code;
-}
-
-static int qw_cli_run_write(const QwCliOptions *options) {
-    QwWriteOptions write_options;
-    QwDocument *document = NULL;
-    QwSink sink;
-    QwReport *report = qw_report_create();
-    QwError error;
-    int status;
-    int exit_code;
-
-    if (!qw_cli_validate_profile(options, options->target)) {
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    qw_error_clear(&error);
-    qw_write_options_init(&write_options);
-    write_options.overwrite = options->overwrite;
-    write_options.profile = options->profile;
-    if (options->view_text != NULL &&
-        !qw_cli_parse_view(options->view_text, &write_options.view)) {
-        fprintf(stderr, "error: unknown view '%s'\n", options->view_text);
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    if (!qw_cli_apply_limits(options, &write_options.limits)) {
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-
-    status = qw_cli_load_document(options->input, &document);
-    if (status != QW_STATUS_OK) {
-        qw_report_destroy(report);
-        return qw_cli_status_to_exit(status);
-    }
-    if (qw_cli_open_sink(options->output, options->overwrite, &sink, &error) !=
-        QW_STATUS_OK) {
-        qw_report_set_error(report, &error);
-        qw_cli_report_error(report, "cannot open the output");
-        qw_document_free(document);
-        qw_report_destroy(report);
-        return qw_cli_status_to_exit(QW_STATUS_ERR_IO);
-    }
-    status = qw_write(document, options->target, &write_options, &sink, report);
-    status = qw_cli_finish_sink(&sink, status);
-    exit_code = qw_cli_status_to_exit(status);
-    if (status != QW_STATUS_OK) {
-        qw_cli_report_error(report, "write failed");
-    }
-    qw_cli_report_notes(report);
-    if (options->mode_json) {
-        qw_cli_print_report_json(report, status);
-    }
-    qw_report_destroy(report);
-    qw_document_free(document);
-    return exit_code;
-}
-
-#if QUIREWISE_WITH_PDF
-static int qw_cli_run_merge(const QwCliOptions *options) {
-    QwReport *report = qw_report_create();
-    QwPdfComposeOptions compose;
-    QwSink sink;
-    QwError error;
-    int status;
-    int exit_code;
-
-    qw_error_clear(&error);
-    qw_pdf_compose_options_init(&compose);
-    if (!qw_cli_apply_limits(options, &compose.limits)) {
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    if (qw_cli_open_sink(options->output, options->overwrite, &sink, &error) !=
-        QW_STATUS_OK) {
-        qw_report_set_error(report, &error);
-        qw_cli_report_error(report, "cannot open the output");
-        qw_report_destroy(report);
-        return qw_cli_status_to_exit(QW_STATUS_ERR_IO);
-    }
-    status = qw_pdf_merge(options->inputs, options->input_count, &compose,
-                          &sink, report);
-    status = qw_cli_finish_sink(&sink, status);
-    exit_code = qw_cli_status_to_exit(status);
-    if (status != QW_STATUS_OK) {
-        qw_cli_report_error(report, "merge failed");
-    }
-    qw_cli_report_notes(report);
-    if (options->mode_json) {
-        qw_cli_print_report_json(report, status);
-    }
-    qw_report_destroy(report);
-    return exit_code;
-}
-
-static int qw_cli_run_split(const QwCliOptions *options) {
-    QwReport *report = qw_report_create();
-    QwPdfComposeOptions compose;
-    QwSink sink;
-    QwError error;
-    size_t first_page = 0u;
-    size_t last_page = 0u;
-    int status;
-    int exit_code;
-
-    qw_error_clear(&error);
-    qw_pdf_compose_options_init(&compose);
-    if (options->pages_text != NULL) {
-        size_t zero_first = 0u;
-        size_t zero_last = 0u;
-        if (!qw_cli_parse_pages(options->pages_text, &zero_first, &zero_last)) {
-            fprintf(stderr, "error: invalid page range '%s'\n",
-                    options->pages_text);
-            qw_report_destroy(report);
-            return QW_EXIT_USAGE;
-        }
-        /* qw_cli_parse_pages yields 0-based values; the PDF compose API takes
-         * 1-based pages and "last == 0" for "through the final page". */
-        first_page = zero_first + 1u;
-        last_page = zero_last == (size_t)-1 ? 0u : zero_last + 1u;
-    }
-    if (!qw_cli_apply_limits(options, &compose.limits)) {
-        qw_report_destroy(report);
-        return QW_EXIT_USAGE;
-    }
-    if (qw_cli_open_sink(options->output, options->overwrite, &sink, &error) !=
-        QW_STATUS_OK) {
-        qw_report_set_error(report, &error);
-        qw_cli_report_error(report, "cannot open the output");
-        qw_report_destroy(report);
-        return qw_cli_status_to_exit(QW_STATUS_ERR_IO);
-    }
-    status = qw_pdf_split(options->input, first_page, last_page, &compose, &sink,
-                          report);
-    status = qw_cli_finish_sink(&sink, status);
-    exit_code = qw_cli_status_to_exit(status);
-    if (status != QW_STATUS_OK) {
-        qw_cli_report_error(report, "split failed");
-    }
-    qw_cli_report_notes(report);
-    if (options->mode_json) {
-        qw_cli_print_report_json(report, status);
-    }
-    qw_report_destroy(report);
-    return exit_code;
-}
-#endif
-
-/* ------------------------------------------------------------ discovery -- */
-
-static int qw_cli_capabilities(void) {
-    QwBuffer json;
-    QwError error;
-    int status;
-    qw_error_clear(&error);
-    qw_buffer_init(&json);
-    status = qw_registry_describe_json(&json, &error);
-    if (status == QW_STATUS_OK) {
-        fwrite(json.data, 1, json.size, stdout);
-        fflush(stdout);
-    }
-    qw_buffer_free(&json);
-    return qw_cli_status_to_exit(status);
-}
-
-static int qw_cli_list_providers(void) {
-    size_t i;
-    size_t count = qw_registry_provider_count();
-    for (i = 0; i < count; i++) {
-        const QwProvider *provider = qw_registry_provider(i);
-        printf("%s\t%s\tread=%s/%s\twrite=%s/%s\n", provider->id,
-               provider->version ? provider->version : "",
-               qw_tier_name(provider->read.tier),
-               qw_quality_name(provider->read.quality),
-               qw_tier_name(provider->write.tier),
-               qw_quality_name(provider->write.quality));
-    }
-    return QW_EXIT_OK;
 }
 
 /* ---------------------------------------------------------------- main -- */

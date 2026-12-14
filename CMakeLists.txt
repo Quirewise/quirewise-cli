@@ -159,7 +159,9 @@ if(QUIREWISE_WITH_XPS)
     endif()
 endif()
 
-add_executable(quirewise src/main.c)
+add_executable(quirewise
+    src/main.c
+    src/cli_commands.c)
 target_compile_features(quirewise PRIVATE c_std_11)
 if(QUIREWISE_PRODUCT_VERSION)
     target_compile_definitions(quirewise PRIVATE

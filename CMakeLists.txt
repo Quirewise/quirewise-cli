@@ -72,6 +72,34 @@ if(QUIREWISE_WITH_IMAGE)
     endif()
 endif()
 
+# PDF pages are rasterized for image targets (for example `convert page.pdf
+# --to png`) through the public PDF SDK (Quirewise::PdfView + Quirewise::PdfRaster).
+# The CLI does not copy a rasterizer or a PNG encoder; the image provider still
+# encodes the requested target. The audit policy currently has no cli -> pdf_view
+# / pdf_raster edge, so the runtime closure must be updated together with this
+# dependency (see evidence/D/result.md). A missing SDK is a configuration error,
+# not a silent fallback to the lossy image-block route.
+option(QUIREWISE_WITH_PDF_RASTER
+       "Route PDF pages to image targets through the public PDF SDK rasterizer" ON)
+if(QUIREWISE_WITH_PDF_RASTER AND QUIREWISE_WITH_PDF AND QUIREWISE_WITH_IMAGE)
+    if(NOT TARGET Quirewise::PdfRaster OR NOT TARGET Quirewise::PdfView)
+        if(QUIREWISE_PDF_SDK_SOURCE_DIR)
+            add_subdirectory("${QUIREWISE_PDF_SDK_SOURCE_DIR}"
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-pdf-sdk")
+        else()
+            find_package(QuirewisePdfRaster CONFIG QUIET)
+        endif()
+    endif()
+    if(NOT TARGET Quirewise::PdfRaster OR NOT TARGET Quirewise::PdfView)
+        message(FATAL_ERROR
+            "Quirewise CLI rasterizes PDF pages for image targets through the public "
+            "PDF SDK. Configure with -DQUIREWISE_PDF_SDK_SOURCE_DIR=<quirewise-pdf-sdk "
+            "checkout> (or an installed QuirewisePdfRaster/QuirewisePdfView package). "
+            "The audit runtime closure for package 'cli' must also add the pinned "
+            "pdf-sdk dependency; see evidence/D/result.md for the interface requirement.")
+    endif()
+endif()
+
 
 option(QUIREWISE_WITH_DATA "Register the data providers" ON)
 if(QUIREWISE_WITH_DATA)
@@ -172,6 +200,10 @@ if(TARGET Quirewise::Pdf)
     target_link_libraries(quirewise PRIVATE Quirewise::Pdf)
     target_compile_definitions(quirewise PRIVATE QUIREWISE_WITH_PDF=1)
 endif()
+if(QUIREWISE_WITH_PDF_RASTER AND TARGET Quirewise::PdfView AND TARGET Quirewise::PdfRaster)
+    target_link_libraries(quirewise PRIVATE Quirewise::PdfView Quirewise::PdfRaster)
+    target_compile_definitions(quirewise PRIVATE QUIREWISE_WITH_PDF_RASTER=1)
+endif()
 if(TARGET Quirewise::Office)
     target_link_libraries(quirewise PRIVATE Quirewise::Office)
     target_compile_definitions(quirewise PRIVATE QUIREWISE_WITH_OFFICE=1)
@@ -253,6 +285,11 @@ if(BUILD_TESTING)
         add_test(NAME quirewise_cli_text_scale
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_text_scale.py"
                     "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/text-scale")
+        if(QUIREWISE_WITH_PDF_RASTER AND TARGET Quirewise::PdfRaster)
+            add_test(NAME quirewise_cli_pdf_raster
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_pdf_raster.py"
+                        "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/pdf-raster")
+        endif()
     else()
         message(STATUS "Python3 not found; quirewise_cli_smoke is skipped")
     endif()

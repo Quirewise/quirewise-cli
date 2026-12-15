@@ -436,8 +436,38 @@ def main():
         check_ink_region(image, 290, 440, 600, 505, 2000,
                          "multipage --pages 2-: page 2 text")
 
-    # Invalid page ranges and the page budget are covered by the follow-up
-    # validation fix; this section keeps the routing contract.
+    # Invalid page numbers must fail cleanly and leave no output file.
+    for pages in ("4-4", "9-9"):
+        result, out = convert(binary, work, samples, "multipage",
+                              out_name="multipage-invalid-%s.png" % pages,
+                              extra=["--pages", pages])
+        check(result.returncode == 2,
+              "multipage --pages %s: out-of-range exits 2 (got %d)" %
+              (pages, result.returncode))
+        check(b"convert/page_range" in result.stderr,
+              "multipage --pages %s: reports convert/page_range" % pages)
+        check(not os.path.exists(out),
+              "multipage --pages %s: leaves no output file" % pages)
+    for pages in ("0-1", "3-1"):
+        result, out = convert(binary, work, samples, "multipage",
+                              out_name="multipage-malformed-%s.png" % pages,
+                              extra=["--pages", pages])
+        check(result.returncode == 2,
+              "multipage --pages %s: malformed range exits 2 (got %d)" %
+              (pages, result.returncode))
+        check(not os.path.exists(out),
+              "multipage --pages %s: leaves no output file" % pages)
+
+    # --limits max_pages is still enforced before rasterization.
+    result, out = convert(binary, work, samples, "multipage",
+                          out_name="multipage-pages-budget.png",
+                          extra=["--limits", "max_pages=1"])
+    check(result.returncode == 6,
+          "multipage --limits max_pages=1: exits 6 (got %d)" % result.returncode)
+    check(b"pdf/page_budget" in result.stderr,
+          "multipage --limits max_pages=1: reports pdf/page_budget")
+    check(not os.path.exists(out),
+          "multipage --limits max_pages=1: leaves no output file")
 
     # 14. View/profile/target contract is preserved.
     result, out = convert(binary, work, samples, "text-embedded",
@@ -503,7 +533,39 @@ def main():
           "text -> png reports convert/incompatible_views")
     check(not os.path.exists(text_out), "text -> png leaves no output")
 
-    # 17. Other target formats and the JSON report still work.
+    # 17. A damaged PDF fails cleanly; --repair opens it and reports repairs.
+    with open(samples["text-embedded"], "rb") as handle:
+        payload = handle.read()
+    marker = payload.rfind(b"startxref\n")
+    damaged = (payload[:marker + len(b"startxref\n")] + b"0" +
+               payload[payload.rfind(b"\n%%EOF"):])
+    damaged_pdf = os.path.join(work, "damaged.pdf")
+    with open(damaged_pdf, "wb") as handle:
+        handle.write(damaged)
+    damaged_out = os.path.join(work, "damaged.png")
+    result = run(binary, ["convert", damaged_pdf, "--to", "png", "-o",
+                          damaged_out])
+    check(result.returncode == 4,
+          "damaged pdf -> png exits 4 (got %d)" % result.returncode)
+    check(not os.path.exists(damaged_out),
+          "damaged pdf -> png leaves no output file")
+    result = run(binary, ["convert", damaged_pdf, "--to", "png", "--repair",
+                          "R1", "-o", damaged_out])
+    check(result.returncode == 0,
+          "damaged pdf --repair R1 -> png exits 0 (got %d)" % result.returncode)
+    check(b"pdf/repaired" in result.stderr,
+          "damaged pdf --repair R1 reports pdf/repaired")
+    if os.path.isfile(damaged_out):
+        with open(damaged_out, "rb") as handle:
+            repaired = png_decode_rgb8(handle.read())
+        check((repaired[0], repaired[1]) == (612, 792),
+              "repaired pdf raster is 612x792 (got %dx%d)" % repaired[:2])
+        check_ink_region(repaired, 60, 45, 370, 100, 4000,
+                         "repaired pdf text box")
+    else:
+        check(False, "damaged pdf --repair R1 produced output")
+
+    # 18. Other target formats and the JSON report still work.
     txt_out = os.path.join(work, "text-embedded.txt")
     result = run(binary, ["convert", samples["text-embedded"], "--to", "txt",
                           "-o", txt_out])

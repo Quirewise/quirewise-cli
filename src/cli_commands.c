@@ -234,6 +234,7 @@ static int qw_cli_rasterize_pdf_to_sink(const QwCliOptions *options,
     QwStatus outcome = QW_STATUS_OK;
     size_t page_count;
     size_t page_index = 0u;
+    size_t repaired;
     char message[192];
     char header[64];
     int header_length;
@@ -251,7 +252,12 @@ static int qw_cli_rasterize_pdf_to_sink(const QwCliOptions *options,
     view_options.limits = *limits;
     status = qw_pdf_view_open_memory(data, size, &view_options, &view, &error);
     if (status != QW_STATUS_OK) {
-        if (qw_error_is_set(&error)) {
+        if (status == QW_STATUS_ERR_RESOURCE_LIMIT) {
+            qw_error_clear(&error);
+            qw_error_set(&error, status, "pdf/page_budget",
+                         "the document exceeds the configured page budget");
+            qw_report_set_error(report, &error);
+        } else if (qw_error_is_set(&error)) {
             qw_report_set_error(report, &error);
         } else {
             qw_report_add_error(report, status, "pdf/open_failed",
@@ -266,6 +272,13 @@ static int qw_cli_rasterize_pdf_to_sink(const QwCliOptions *options,
         qw_report_set_error(report, &error);
         qw_pdf_view_close(view);
         return (int)QW_STATUS_ERR_SECURITY;
+    }
+    repaired = qw_pdf_view_repair_count(view);
+    if (repaired > 0u) {
+        snprintf(message, sizeof(message),
+                 "the PDF was opened with %llu repair action(s)",
+                 (unsigned long long)repaired);
+        qw_report_add_warning(report, "pdf/repaired", message, options->input);
     }
     page_count = qw_pdf_view_page_count(view);
     if (page_count == 0u) {
@@ -287,12 +300,35 @@ static int qw_cli_rasterize_pdf_to_sink(const QwCliOptions *options,
     if (convert_options->has_page_range) {
         page_index = convert_options->page_first;
     }
+    if (page_index >= page_count) {
+        qw_error_clear(&error);
+        snprintf(message, sizeof(message),
+                 "page %llu is outside the document (%llu page(s))",
+                 (unsigned long long)(page_index + 1u),
+                 (unsigned long long)page_count);
+        qw_error_set(&error, QW_STATUS_ERR_INVALID_ARGUMENT,
+                     "convert/page_range", message);
+        qw_report_set_error(report, &error);
+        qw_pdf_view_close(view);
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
     qw_pdf_raster_options_init(&raster_options);
     memset(&image, 0, sizeof(image));
     status = qw_pdf_raster_page(view, page_index, &raster_options, &image);
     if (status != QW_STATUS_OK) {
-        qw_report_add_error(report, status, "pdf/raster_failed",
-                            "the page could not be rasterized");
+        const char *code = "pdf/raster_failed";
+        const char *text = "the page could not be rasterized";
+        if (status == QW_STATUS_ERR_RESOURCE_LIMIT) {
+            code = "pdf/raster_budget";
+            text = "the page exceeds the raster pixel budget";
+        } else if (status == QW_STATUS_ERR_SECURITY) {
+            code = "pdf/password";
+            text = "the document is locked";
+        } else if (status == QW_STATUS_ERR_INVALID_ARGUMENT) {
+            code = "convert/page_range";
+            text = "the selected page cannot be rasterized";
+        }
+        qw_report_add_error(report, status, code, text);
         qw_pdf_view_close(view);
         return (int)status;
     }

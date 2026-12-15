@@ -84,8 +84,15 @@ option(QUIREWISE_WITH_PDF_RASTER
 if(QUIREWISE_WITH_PDF_RASTER AND QUIREWISE_WITH_PDF AND QUIREWISE_WITH_IMAGE)
     if(NOT TARGET Quirewise::PdfRaster OR NOT TARGET Quirewise::PdfView)
         if(QUIREWISE_PDF_SDK_SOURCE_DIR)
+            # The CLI gate runs the CLI's own tests and the provider dependency
+            # tests. The SDK's own component tests stay in the SDK CI (and in
+            # the SDK card); embedding them here would duplicate that suite and
+            # pull SDK-only leak tests into the caller gate.
+            set(_qw_cli_saved_build_testing "${BUILD_TESTING}")
+            set(BUILD_TESTING OFF)
             add_subdirectory("${QUIREWISE_PDF_SDK_SOURCE_DIR}"
                              "${CMAKE_CURRENT_BINARY_DIR}/quirewise-pdf-sdk")
+            set(BUILD_TESTING "${_qw_cli_saved_build_testing}")
         else()
             find_package(QuirewisePdfRaster CONFIG QUIET)
         endif()

@@ -35,7 +35,9 @@ targets through the public PDF SDK (`Quirewise::PdfView` and
 is absent; pass `-DQUIREWISE_WITH_PDF_RASTER=OFF` to build without PDF-to-image
 rasterization (PDF image targets then fail with the old image-block error).
 The audit runtime closure for the `cli` package must add the pinned `pdf-sdk`
-dependency together with this build option.
+dependency together with this build option. The CLI CTest gate runs the CLI
+tests and the provider dependency tests; it does not register the embedded PDF
+SDK's own component tests (that suite runs in the SDK repository CI).
 
 Capability summary: 14 T1 read formats; 8 write targets (`txt`, `html`, `md`,
 `docx`, `pdf`, `epub`, `mobi`, `azw3`); when the image provider is built,

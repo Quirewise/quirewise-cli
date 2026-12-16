@@ -8,4 +8,4 @@ permissions:
   contents: read
 jobs:
   audit:
-    uses: Quirewise/quirewise-audit/.github/workflows/audit.yml@6858ada16d601bd54c5a9866acb4b000854e079b
+    uses: Quirewise/quirewise-audit/.github/workflows/audit.yml@bee1a84456804dae47b8b859e41a9eeacf40e7ab

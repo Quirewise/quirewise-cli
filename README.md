@@ -39,6 +39,43 @@ dependency together with this build option. The CLI CTest gate runs the CLI
 tests and the provider dependency tests; it does not register the embedded PDF
 SDK's own component tests (that suite runs in the SDK repository CI).
 
+## Corpus integration test
+
+The cross-format conformance runner, conversion matrix and repair matrix are
+maintained in this repository under `tests/conformance/`:
+
+- `corpus.lock.json` is the single index of the corpus: every entry records its
+  owner repository, repository-relative path, SHA-256, size, format, category,
+  license and expectations. The 317 entries are owned by 18 feature
+  repositories under `tests/` (each owner also carries a schema-valid
+  `corpus-manifest.json`).
+- `runner.py` verifies each owner manifest against the lock, then drives the
+  built `quirewise` binary through read, metadata, convert, repair, conversion
+  matrix, repair matrix, resource and performance checks. External oracles
+  remain optional and offline; missing oracles are recorded as skipped, never
+  as passed.
+- `CONVERSION_MATRIX.md`, `REPAIR_MATRIX.md`, `REPAIR_SPEC.md` and
+  `CLI_SURFACE.md` are the maintained contract tables.
+
+The CMake test target `quirewise_cli_conformance` is registered when the
+corpus owner repositories and the Core protocol schemas are reachable. Run it
+explicitly with:
+
+```powershell
+python tests/conformance/runner.py `
+  --quirewise build/quirewise `
+  --corpus-lock tests/conformance/corpus.lock.json `
+  --libraries-root .. `
+  --schema-dir ../quirewise-core/schema `
+  --report build/conformance/conformance.json
+```
+
+`--libraries-root` is the directory that contains the owner repositories (for
+example `libraries` in the workspace or new layout). `--schema-dir` points at
+the IR, provider and corpus-manifest schemas installed or shipped by
+`Quirewise::Core`. A missing lock, owner manifest, corpus file, schema or
+validator is a failure or an incomplete result, never a silent pass.
+
 Capability summary: 14 T1 read formats; 8 write targets (`txt`, `html`, `md`,
 `docx`, `pdf`, `epub`, `mobi`, `azw3`); when the image provider is built,
 image targets such as `png`, `jpg` and `bmp` are also writable (PDF inputs are
@@ -137,7 +174,7 @@ requested file). `--quiet` suppresses warnings, losses and repair notes.
 ## Determinism
 
 For the same input and options the CLI produces byte-identical output. This is
-checked by `tests/cli_smoke.py` and by `quirewise-conformance`.
+checked by `tests/cli_smoke.py` and by `tests/conformance/runner.py`.
 
 ## Removed surfaces
 

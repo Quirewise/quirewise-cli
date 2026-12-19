@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(QuirewiseCli VERSION 0.12.0 LANGUAGES C)
+project(QuirewiseCli VERSION 0.9.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 include(CTest)
@@ -75,10 +75,9 @@ endif()
 # PDF pages are rasterized for image targets (for example `convert page.pdf
 # --to png`) through the public PDF SDK (Quirewise::PdfView + Quirewise::PdfRaster).
 # The CLI does not copy a rasterizer or a PNG encoder; the image provider still
-# encodes the requested target. The audit policy currently has no cli -> pdf_view
-# / pdf_raster edge, so the runtime closure must be updated together with this
-# dependency (see evidence/D/result.md). A missing SDK is a configuration error,
-# not a silent fallback to the lossy image-block route.
+# encodes the requested target. The runtime dependency closure includes the
+# PDF SDK (pdf-sdk). A missing SDK is a configuration error, not a silent
+# fallback to the lossy image-block route.
 option(QUIREWISE_WITH_PDF_RASTER
        "Route PDF pages to image targets through the public PDF SDK rasterizer" ON)
 if(QUIREWISE_WITH_PDF_RASTER AND QUIREWISE_WITH_PDF AND QUIREWISE_WITH_IMAGE)
@@ -102,8 +101,7 @@ if(QUIREWISE_WITH_PDF_RASTER AND QUIREWISE_WITH_PDF AND QUIREWISE_WITH_IMAGE)
             "Quirewise CLI rasterizes PDF pages for image targets through the public "
             "PDF SDK. Configure with -DQUIREWISE_PDF_SDK_SOURCE_DIR=<quirewise-pdf-sdk "
             "checkout> (or an installed QuirewisePdfRaster/QuirewisePdfView package). "
-            "The audit runtime closure for package 'cli' must also add the pinned "
-            "pdf-sdk dependency; see evidence/D/result.md for the interface requirement.")
+            "The CLI package requires the PDF SDK (pdf-sdk) dependency for this build.")
     endif()
 endif()
 
@@ -201,6 +199,11 @@ target_compile_features(quirewise PRIVATE c_std_11)
 if(QUIREWISE_PRODUCT_VERSION)
     target_compile_definitions(quirewise PRIVATE
         QW_CLI_VERSION="${QUIREWISE_PRODUCT_VERSION}")
+else()
+    # Keep the default --version, the project version and the release manifest
+    # on one product version when no explicit override is passed.
+    target_compile_definitions(quirewise PRIVATE
+        QW_CLI_VERSION="${PROJECT_VERSION}")
 endif()
 target_link_libraries(quirewise PRIVATE Quirewise::Core Quirewise::Txt)
 if(TARGET Quirewise::Pdf)
@@ -273,6 +276,13 @@ if(TARGET Quirewise::Xps)
 endif()
 if(WIN32)
     target_link_libraries(quirewise PRIVATE shell32)
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        # Ship a self-contained executable: no libgcc_s or libwinpthread imports.
+        # On MSYS2 the GCC driver adds -lpthread by default, and libgcc_eh's
+        # emutls object references pthread when linked code uses thread-local
+        # storage, so the executable would otherwise import libwinpthread-1.dll.
+        target_link_options(quirewise PRIVATE -static)
+    endif()
 endif()
 if(MSVC)
     target_compile_options(quirewise PRIVATE /W4)
@@ -289,6 +299,9 @@ if(BUILD_TESTING)
         add_test(NAME quirewise_cli_smoke
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_smoke.py"
                     "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/smoke")
+        add_test(NAME quirewise_cli_pdf_reading_order
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_pdf_reading_order.py"
+                    "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/pdf-reading-order")
         add_test(NAME quirewise_cli_text_scale
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_text_scale.py"
                     "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/text-scale")
@@ -296,6 +309,60 @@ if(BUILD_TESTING)
             add_test(NAME quirewise_cli_pdf_raster
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_pdf_raster.py"
                         "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/pdf-raster")
+        endif()
+
+        # Corpus integration runner for owner manifests and the aggregated lock.
+        # Corpus files live in the owner repositories; the lock records owner
+        # repository, repository-relative path and SHA-256. The test is
+        # registered when the owner repositories and the Core schema directory
+        # are reachable from this checkout or from the integrated layout
+        # (libraries/ + products/ as siblings).
+        set(QUIREWISE_LIBRARIES_DIR "" CACHE PATH
+            "Directory containing the corpus owner repositories")
+        set(QUIREWISE_CORE_SCHEMA_DIR "" CACHE PATH
+            "Directory with ir-v1/provider-descriptor/corpus-manifest schemas")
+        if(NOT QUIREWISE_LIBRARIES_DIR)
+            foreach(_candidate
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../libraries"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../../libraries"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+                if(EXISTS "${_candidate}/quirewise-core")
+                    set(QUIREWISE_LIBRARIES_DIR "${_candidate}")
+                    break()
+                endif()
+            endforeach()
+        endif()
+        if(NOT QUIREWISE_CORE_SCHEMA_DIR)
+            foreach(_candidate
+                    "${QUIREWISE_CORE_SOURCE_DIR}/schema"
+                    "${QUIREWISE_LIBRARIES_DIR}/quirewise-core/schema"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-core/schema")
+                if(EXISTS "${_candidate}/ir-v1.schema.json")
+                    set(QUIREWISE_CORE_SCHEMA_DIR "${_candidate}")
+                    break()
+                endif()
+            endforeach()
+        endif()
+        if(QUIREWISE_LIBRARIES_DIR AND QUIREWISE_CORE_SCHEMA_DIR)
+            set(_corpus_exclusions)
+            if(NOT QUIREWISE_WITH_PDG)
+                list(APPEND _corpus_exclusions --exclude-format pdg --exclude-format pdz)
+            endif()
+            add_test(NAME quirewise_cli_conformance
+                COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/runner.py"
+                        --quirewise "$<TARGET_FILE:quirewise>"
+                        --corpus-lock "${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/corpus.lock.json"
+                        ${_corpus_exclusions}
+                        --libraries-root "${QUIREWISE_LIBRARIES_DIR}"
+                        --schema-dir "${QUIREWISE_CORE_SCHEMA_DIR}"
+                        --report "${CMAKE_CURRENT_BINARY_DIR}/conformance/conformance.json"
+                        --workdir "${CMAKE_CURRENT_BINARY_DIR}/conformance/work")
+            # The full conversion matrix runs thousands of CLI invocations under LSan.
+            set_tests_properties(quirewise_cli_conformance PROPERTIES TIMEOUT 3600)
+        else()
+            message(STATUS "quirewise_cli_conformance not registered: corpus owner repositories or Core schemas not found")
         endif()
     else()
         message(STATUS "Python3 not found; quirewise_cli_smoke is skipped")

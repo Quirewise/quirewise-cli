@@ -38,6 +38,14 @@ QW_CLI_LOCAL int qw_cli_run_read(const QwCliOptions *options) {
     read_options.metadata_only = options->mode_metadata;
     read_options.text_only = options->mode_text;
     read_options.skip_glyph_images = options->no_glyph_images;
+    /* Ask providers for both views: the CLI's IR output (--json) and text
+     * targets consume the logical Flow view, while the PDF writer keeps using
+     * the fidelity Fixed view. Providers that ignore view_hints are unaffected;
+     * the PDF provider builds its Flow projection only when Flow is
+     * requested, so direct qw_read/qw_convert callers keep the older Fixed-only
+     * read. */
+    read_options.view_hints =
+        QW_VIEW_MASK(QW_VIEW_FIXED) | QW_VIEW_MASK(QW_VIEW_FLOW);
     if (options->repair_text != NULL &&
         !qw_cli_parse_repair(options->repair_text,
                              &read_options.repair_level)) {
@@ -552,6 +560,9 @@ static int qw_cli_convert_image_target(const QwCliOptions *options,
 
 QW_CLI_LOCAL int qw_cli_run_convert(const QwCliOptions *options) {
     QwConvertOptions convert_options;
+    QwReadOptions read_options;
+    QwWriteOptions write_options;
+    QwDocument *document = NULL;
     QwCliSource source;
     QwSink sink;
     QwReport *report = qw_report_create();
@@ -651,8 +662,38 @@ QW_CLI_LOCAL int qw_cli_run_convert(const QwCliOptions *options) {
                     qw_report_destroy(report);
                     return qw_cli_status_to_exit(QW_STATUS_ERR_IO);
                 }
-                status = qw_convert(&source.source, options->target,
-                                    &convert_options, &sink, report);
+                /* Read and write explicitly instead of qw_convert(): the CLI
+                 * asks the provider for the Flow view through view_hints while
+                 * preserving every convert option (profile, view, repair,
+                 * page range, limits and overwrite semantics). */
+                qw_read_options_init(&read_options);
+                read_options.format_hint = convert_options.format_hint;
+                read_options.password = convert_options.password;
+                read_options.source_path = convert_options.source_path;
+                read_options.page_first = convert_options.page_first;
+                read_options.page_last = convert_options.page_last;
+                read_options.has_page_range = convert_options.has_page_range;
+                read_options.repair_level = convert_options.repair_level;
+                read_options.limits = convert_options.limits;
+                read_options.cancel = convert_options.cancel;
+                read_options.cancel_context = convert_options.cancel_context;
+                read_options.view_hints =
+                    QW_VIEW_MASK(QW_VIEW_FIXED) | QW_VIEW_MASK(QW_VIEW_FLOW);
+                status = qw_read(&source.source, &read_options, &document,
+                                 report);
+                if (status == QW_STATUS_OK) {
+                    qw_write_options_init(&write_options);
+                    write_options.view = convert_options.view;
+                    write_options.overwrite = convert_options.overwrite;
+                    write_options.profile = convert_options.profile;
+                    write_options.limits = convert_options.limits;
+                    write_options.cancel = convert_options.cancel;
+                    write_options.cancel_context =
+                        convert_options.cancel_context;
+                    status = qw_write(document, options->target,
+                                      &write_options, &sink, report);
+                }
+                qw_document_free(document);
                 qw_cli_close_source(&source);
                 status = qw_cli_finish_sink(&sink, status);
             }

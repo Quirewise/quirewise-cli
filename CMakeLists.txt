@@ -302,6 +302,15 @@ if(BUILD_TESTING)
         add_test(NAME quirewise_cli_pdf_reading_order
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_pdf_reading_order.py"
                     "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/pdf-reading-order")
+        if(TARGET Quirewise::Pdf)
+            # M2 regressions: raw-source PDF/A requests must fail honestly, and
+            # Flow list marker/body geometry must share one baseline and the
+            # body indent. Uses the historical W3C/RFC PDFs when the PDF
+            # fixtures are reachable from the checkout.
+            add_test(NAME quirewise_cli_pdf_regressions
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_pdf_regressions.py"
+                        "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/pdf-regressions")
+        endif()
         add_test(NAME quirewise_cli_text_scale
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_text_scale.py"
                     "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/text-scale")

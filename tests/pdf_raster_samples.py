@@ -2,7 +2,7 @@
 
 Every document is generated here from deterministic byte strings; no private
 document is embedded. Two small public-domain-style test font programs are
-reused from the public MIT quirewise-pdf-sdk raster fixtures so the samples
+reused from the public Apache-2.0 quirewise-pdf-sdk raster fixtures so the samples
 exercise embedded CFF and Type0/CID text with the same locked rasterizer:
 
 * ``CFF``: the 80-byte "QwScaleTest" Type1C program from

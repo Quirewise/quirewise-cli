@@ -23,6 +23,39 @@
 #endif
 
 enum Format { UNKNOWN, V1, TEXT, BINARY };
+enum ReadResult { READ_OK, READ_FAILED, READ_EMPTY, READ_ALLOC_FAILED,
+                  READ_CANCELLED };
+enum PublishResult { PUBLISH_OK, PUBLISH_FAILED, PUBLISH_ALLOC_FAILED,
+                     PUBLISH_CANCELLED };
+
+enum { MIGRATE_WRITE_CHUNK = 65536 };
+
+/*
+ * Deterministic fault injection is compiled only into an explicit test build.
+ * QUIREWISE_MIGRATE_TEST_FAIL is "cancel:<stage>" or "alloc:<stage>" with
+ * stage read, convert, write or prepublish.  The default production build
+ * contains no environment-controlled failure path.
+ */
+#ifdef QUIREWISE_MIGRATE_TEST_HOOKS
+static int migrate_test_fault(const char *kind, const char *stage) {
+    const char *value = getenv("QUIREWISE_MIGRATE_TEST_FAIL");
+    char expected[48];
+    int length = snprintf(expected, sizeof(expected), "%s:%s", kind, stage);
+    return length > 0 && (size_t)length < sizeof(expected) && value != NULL &&
+           !strcmp(value, expected);
+}
+#define MIGRATE_CANCELLED(stage) migrate_test_fault("cancel", stage)
+#define MIGRATE_ALLOC_FAILED(stage) migrate_test_fault("alloc", stage)
+#define MIGRATE_MALLOC(stage, size) \
+    (MIGRATE_ALLOC_FAILED(stage) ? NULL : malloc(size))
+#define MIGRATE_REALLOC(stage, pointer, size) \
+    (MIGRATE_ALLOC_FAILED(stage) ? NULL : realloc((pointer), (size)))
+#else
+#define MIGRATE_CANCELLED(stage) 0
+#define MIGRATE_ALLOC_FAILED(stage) 0
+#define MIGRATE_MALLOC(stage, size) malloc(size)
+#define MIGRATE_REALLOC(stage, pointer, size) realloc((pointer), (size))
+#endif
 
 static enum Format format(const char *name) {
     if (!strcmp(name, "v1")) return V1;
@@ -31,61 +64,131 @@ static enum Format format(const char *name) {
     return UNKNOWN;
 }
 
-static int read_input(const char *path, QwBuffer *out) {
+static int read_append(QwBuffer *out, const unsigned char *bytes, size_t size) {
+    size_t needed, capacity;
+    uint8_t *grown;
+    if (size > SIZE_MAX - out->size) return 0;
+    needed = out->size + size;
+    if (needed > out->capacity) {
+        capacity = out->capacity ? out->capacity : 16384u;
+        while (capacity < needed) {
+            if (capacity > SIZE_MAX / 2u) { capacity = needed; break; }
+            capacity *= 2u;
+        }
+        grown = (uint8_t *)MIGRATE_REALLOC("read", out->data, capacity);
+        if (!grown) return 0;
+        out->data = grown;
+        out->capacity = capacity;
+    }
+    memcpy(out->data + out->size, bytes, size);
+    out->size += size;
+    return 1;
+}
+
+static enum ReadResult read_input(const char *path, QwBuffer *out) {
     unsigned char chunk[16384];
     size_t n;
-    int ok = 1;
     FILE *f = fopen(path, "rb");
-    if (!f) return 0;
+    if (!f) return READ_FAILED;
     while ((n = fread(chunk, 1, sizeof(chunk), f)) != 0) {
-        if (qw_buffer_append(out, chunk, n) != QW_STATUS_OK) {
-            ok = 0;
-            break;
+        if (!read_append(out, chunk, n)) {
+            fclose(f);
+            return READ_ALLOC_FAILED;
+        }
+        if (MIGRATE_CANCELLED("read")) {
+            fclose(f);
+            return READ_CANCELLED;
         }
     }
-    if (ferror(f)) ok = 0;
-    if (fclose(f)) ok = 0;
-    return ok && out->size;
+    if (ferror(f)) { fclose(f); return READ_FAILED; }
+    if (fclose(f)) return READ_FAILED;
+    return out->size ? READ_OK : READ_EMPTY;
 }
 
 /* Stage next to the requested file. Publish without replacing an existing
  * path, including the input, symlinks, and other aliases of the input. */
-static int publish(const char *path, const void *bytes, size_t size) {
+static enum PublishResult publish(const char *path, const void *payload,
+                                  size_t size) {
+    const uint8_t *bytes = (const uint8_t *)payload;
     FILE *f;
-    int ok;
+    int ok = 1;
+    enum PublishResult result = PUBLISH_OK;
+    uint8_t *chunk;
+    size_t offset = 0u;
     size_t n = strlen(path);
     char *tmp;
-    if (n > SIZE_MAX - 48) return 0;
-    tmp = malloc(n + 48);
-    if (!tmp) return 0;
+    if (n > SIZE_MAX - 48) return PUBLISH_FAILED;
+    tmp = (char *)MIGRATE_MALLOC("prepublish", n + 48);
+    if (!tmp) {
+        fprintf(stderr, "output/prepublish_alloc: staging name allocation failed\n");
+        return PUBLISH_ALLOC_FAILED;
+    }
 #ifdef _WIN32
     {
         int fd;
         snprintf(tmp, n + 48, "%s.qwpart-%d", path, _getpid());
         fd = _open(tmp, _O_CREAT | _O_EXCL | _O_BINARY | _O_WRONLY, _S_IREAD | _S_IWRITE);
-        if (fd < 0) { free(tmp); return 0; }
+        if (fd < 0) { free(tmp); return PUBLISH_FAILED; }
         f = _fdopen(fd, "wb");
-        if (!f) { _close(fd); remove(tmp); free(tmp); return 0; }
+        if (!f) { _close(fd); remove(tmp); free(tmp); return PUBLISH_FAILED; }
     }
 #else
     snprintf(tmp, n + 48, "%s.qwpart-%ld", path, (long)getpid());
     f = fopen(tmp, "wbx");
-    if (!f) { free(tmp); return 0; }
+    if (!f) { free(tmp); return PUBLISH_FAILED; }
 #endif
-    ok = fwrite(bytes, 1, size, f) == size;
-    if (fclose(f)) ok = 0;
+    chunk = (uint8_t *)MIGRATE_MALLOC("write", MIGRATE_WRITE_CHUNK);
+    if (!chunk) {
+        fprintf(stderr, "output/write_alloc: staging write buffer allocation failed\n");
+        fclose(f);
+        remove(tmp);
+        free(tmp);
+        return PUBLISH_ALLOC_FAILED;
+    }
+    while (offset < size) {
+        size_t count = size - offset;
+        if (count > MIGRATE_WRITE_CHUNK) count = MIGRATE_WRITE_CHUNK;
+        if (MIGRATE_CANCELLED("write")) {
+            fprintf(stderr, "output/write_cancelled: partial staging discarded\n");
+            result = PUBLISH_CANCELLED;
+            ok = 0;
+            break;
+        }
+        memcpy(chunk, bytes + offset, count);
+        if (fwrite(chunk, 1, count, f) != count) {
+            result = PUBLISH_FAILED;
+            ok = 0;
+            break;
+        }
+        offset += count;
+    }
+    free(chunk);
+    if (fclose(f) && ok) {
+        result = PUBLISH_FAILED;
+        ok = 0;
+    }
+    if (ok && MIGRATE_CANCELLED("prepublish")) {
+        fprintf(stderr, "output/prepublish_cancelled: complete staging discarded before commit\n");
+        ok = 0;
+        result = PUBLISH_CANCELLED;
+    }
 #ifdef _WIN32
     if (ok && rename(tmp, path) == 0) {
         free(tmp);
-        return 1;
+        return PUBLISH_OK;
     }
-    ok = 0;
+    if (ok) result = PUBLISH_FAILED;
 #else
-    if (ok) ok = link(tmp, path) == 0;
+    if (ok && link(tmp, path) == 0) {
+        if (remove(tmp)) fprintf(stderr, "output/staging_cleanup: %s\n", tmp);
+        free(tmp);
+        return PUBLISH_OK;
+    }
+    if (ok) result = PUBLISH_FAILED;
 #endif
     if (remove(tmp)) fprintf(stderr, "output/staging_cleanup: %s\n", tmp);
     free(tmp);
-    return ok;
+    return result;
 }
 
 static int valid_v1(const uint8_t *data, size_t size) {
@@ -249,6 +352,8 @@ int main(int argc, char **argv) {
     size_t size = 0;
     QwirStatus rc;
     enum Format from, to;
+    enum ReadResult read_status;
+    enum PublishResult publish_status;
     QwirContextOptions config = QWIR_CONTEXT_OPTIONS_INIT;
     int result = 1, permit = 0, editable = 0;
 #ifdef QW_MIGRATE_FLOW
@@ -270,8 +375,18 @@ int main(int argc, char **argv) {
 #ifdef QW_MIGRATE_FLOW
     qw_buffer_init(&restored);
 #endif
-    if (!read_input(argv[3], &input)) {
-        fprintf(stderr, "input/read: empty or unreadable input\n");
+    read_status = read_input(argv[3], &input);
+    if (read_status != READ_OK) {
+        if (read_status == READ_CANCELLED) {
+            fprintf(stderr, "migrate/cancelled: input read was cancelled\n");
+            result = 8;
+        } else if (read_status == READ_ALLOC_FAILED) {
+            fprintf(stderr, "input/read: memory allocation failed\n");
+        } else if (read_status == READ_EMPTY) {
+            fprintf(stderr, "input/read: empty input\n");
+        } else {
+            fprintf(stderr, "input/read: unreadable input or I/O failure\n");
+        }
         goto done;
     }
     rc = qwir_context_create(&config, &ctx);
@@ -280,6 +395,15 @@ int main(int argc, char **argv) {
     if (rc == QWIR_OK && (editable || from != V1)) rc = qwtxt_m5_ir_register_dialect(ctx, &ids);
 #endif
     if (rc != QWIR_OK) goto failure;
+    if (MIGRATE_CANCELLED("convert")) {
+        fprintf(stderr, "migrate/cancelled: conversion was cancelled before publication\n");
+        result = 8;
+        goto done;
+    }
+    if (MIGRATE_ALLOC_FAILED("convert")) {
+        rc = qwir_context_inject_allocation_failure(ctx, 1u);
+        if (rc != QWIR_OK) goto failure;
+    }
 #ifdef QW_MIGRATE_FLOW
     if (editable) {
         payload = qwir_value_bytes(input.data, input.size);
@@ -343,8 +467,16 @@ int main(int argc, char **argv) {
         bytes = binary;
     }
     if (rc != QWIR_OK) goto failure;
-    if (!publish(argv[4], bytes, size)) {
-        fprintf(stderr, "output/create: a new writable destination is required\n");
+    publish_status = publish(argv[4], bytes, size);
+    if (publish_status != PUBLISH_OK) {
+        if (publish_status == PUBLISH_CANCELLED) {
+            fprintf(stderr, "migrate/cancelled: publication was cancelled before commit\n");
+            result = 8;
+        } else if (publish_status == PUBLISH_ALLOC_FAILED) {
+            fprintf(stderr, "output/stage: memory allocation failed\n");
+        } else {
+            fprintf(stderr, "output/create: a new writable destination is required\n");
+        }
         goto done;
     }
     result = 0;

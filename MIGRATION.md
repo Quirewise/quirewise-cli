@@ -30,10 +30,37 @@ cmp before.json restored-text.json
 The syntax is `quirewise-migrate FROM TO INPUT NEW_OUTPUT [--allow-loss] [--ir-budget=N] [--editable-text]`.
 The three format names are `v1`, `qwir` and `qwb`. The output must be a new
 path. Validation precedes publication. The tool stages output in the target
-directory and needs hard-link support on POSIX. On Windows it uses the C
-runtime's narrow file paths and non-replacing rename. A process interruption
-can leave a staging file ending in `.qwpart-<pid>`. Keep the original until
-a restored copy passes your application checks.
+directory, writes it in chunks after allocation succeeds, closes it and only
+then publishes it; POSIX uses a hard link and Windows uses the C runtime's
+narrow file paths and non-replacing rename. A reported I/O error, allocation
+failure or cancellation removes the staging file and never creates or replaces
+the destination. An external process kill can still leave a staging file ending
+in `.qwpart-<pid>`; clean up only such staging files from your own interrupted
+run. Keep the original until a restored copy passes your application checks.
+
+## Failure and cancellation behavior
+
+Input is read into memory before any output is created. Conversion, including
+Core validation, QWIR decoding or encoding, and the final compatibility checks,
+fully completes before staging starts. Staging uses a new adjacent path and is
+not visible as the destination until the final link or rename. Existing
+destinations (and an alias of the input) are never overwritten. On a
+pre-publication failure the original input, an existing destination and an
+absent destination all keep their prior state, and no completed or partial
+staging file remains.
+
+The normal build reports a failed operation as exit code 1 and a usage error as
+2. For deterministic fault tests, configure with
+`-DQUIREWISE_BUILD_MIGRATOR=ON -DQUIREWISE_MIGRATE_TEST_HOOKS=ON`. Only that
+test build reads `QUIREWISE_MIGRATE_TEST_FAIL` with one of
+`cancel:read`, `cancel:convert`, `cancel:write`, `cancel:prepublish`,
+`alloc:read`, `alloc:convert`, `alloc:write` or `alloc:prepublish`.
+Cancellation exits with code 8 and reports the affected stage; allocation
+failure exits with code 1 and reports memory failure. The default build
+contains no environment-controlled failure path. With hooks enabled,
+`tests/migration_faults.py` checks each fault against absent and existing
+destinations, input digests and staging cleanup; the regular migration suites
+remain unchanged.
 
 ## Editing text in a v1 document
 
@@ -99,8 +126,9 @@ the revision change on standard error. This flag permits only that change.
 The positive decimal `--ir-budget=N` limits IR context allocations in bytes.
 The input buffer, Core parser and file operations are outside that budget.
 
-Exit codes are 0 for success, 2 for usage errors and 1 for a failed operation.
-Diagnostics identify the failing layer and include available codec locations.
-The carrier is experimental and has no scheduled replacement date. It does
-not remove any v1 API. For rollback, use the original or restored JSON with
-the corresponding v1 reader. Do not pass the wrapper to a v1 reader.
+Exit codes are 0 for success, 2 for usage errors, 1 for a failed operation and
+8 for an injected cancellation in the hook-enabled test build. Diagnostics
+identify the failing layer and include available codec locations. The carrier
+is experimental and has no scheduled replacement date. It does not remove any
+v1 API. For rollback, use the original or restored JSON with the corresponding
+v1 reader. Do not pass the wrapper to a v1 reader.

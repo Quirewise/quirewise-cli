@@ -130,8 +130,12 @@ with tempfile.TemporaryDirectory() as tmp:
     future_minor = bytes(future_minor)
     assert accept("future-minor-copy", "minor-copy", future_minor, "qwb", "qwb") == future_minor
     reject("future-minor-v1", "extension", future_minor, "qwb", "v1", ["unsupported/extension"])
+    reject("future-minor-qwir", "extension", future_minor, "qwb", "qwir", ["unsupported/extension"])
     repacked = accept("qwir-qwb", "upgrade", qwir, "qwir", "qwb")
     assert accept("qwir-qwb-replay", "cross-reader", repacked, "qwb", "v1") == v1
+    direct_back = accept("qwir-qwb-revision1", "downgrade-no-loss", repacked, "qwb", "qwir")
+    assert direct_back.startswith(b"qwir 0.1;")
+    assert accept("qwir-qwb-revision1-replay", "cross-reader", direct_back, "qwir", "v1") == v1
     downgraded = accept("qwb-qwir-lossy", "downgrade-lossy", qwb, "qwb", "qwir", "--allow-loss")
     assert downgraded.startswith(b"qwir 0.1;")
     assert accept("qwb-qwir-replay", "cross-reader", downgraded, "qwir", "v1") == v1
@@ -153,12 +157,13 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, payload in (("optional-cap", caps), ("optional-chunk", extra)):
         for target in ("v1", "qwir"):
             reject(name + "-to-" + target, "optional-loss", payload, "qwb", target,
-                   ["unsupported/"], "--allow-loss")
+                   ["unsupported/extension"], "--allow-loss")
     retired = bytearray(qwb)
     struct.pack_into("<Q", retired, 80, 9)
     retired = bytes(retired)
     assert accept("retired-id-same", "optional-preserve", retired, "qwb", "qwb") == retired
-    reject("retired-id-qwir", "canonical-text", retired, "qwb", "qwir", ["unsupported/"], "--allow-loss")
+    reject("retired-id-v1", "canonical-text", retired, "qwb", "v1", ["unsupported/extension"], "--allow-loss")
+    reject("retired-id-qwir", "canonical-text", retired, "qwb", "qwir", ["unsupported/extension"], "--allow-loss")
 
     # Unknown required capabilities/chunks must fail in every direction.
     required_cap = bytearray(qwb)
@@ -174,25 +179,40 @@ with tempfile.TemporaryDirectory() as tmp:
         reject("required-chunk-" + target, "required-reject", required_chunk, "qwb", target,
                ["qwir/", "status=13"], "--allow-loss")
     reject("unknown-dialect-v1", "unknown-dialect", qwir.replace(b"JsonV1", b"Future"),
-           "qwir", "v1", ["qwir/", "line="])
+           "qwir", "v1", ["qwir/type_mismatch", "status=8", "line=6", "column=13"])
     reject("unknown-dialect-qwb", "unknown-dialect", qwir.replace(b"JsonV1", b"Future"),
-           "qwir", "qwb", ["qwir/", "line="])
+           "qwir", "qwb", ["qwir/type_mismatch", "status=8", "line=6", "column=13"])
     reject("future-text-version", "future-version", qwir.replace(b"qwir 0.1", b"qwir 9.0"),
-           "qwir", "qwb", ["qwir/", "line="])
+           "qwir", "qwb", ["qwir/version", "status=2", "line=1", "column=6"])
     future_major = bytearray(qwb)
     struct.pack_into("<H", future_major, 8, 1)
     reject("future-binary-major", "future-version", bytes(future_major),
            "qwb", "v1", ["qwir/version", "status=2", "offset=0"])
     reject("future-binary-type", "unknown-dialect", qwb.replace(b"JsonV1", b"Future"),
-           "qwb", "v1", ["qwir/", "offset="])
+           "qwb", "v1", ["qwir/unsupported", "status=13", "offset=174"])
     reject("corrupt-v1", "corrupt", b"{", "v1", "qwb", ["json/", "location="])
     reject("truncated-qwb", "corrupt", qwb[:-1], "qwb", "v1", ["qwir/", "offset="])
-    before = reject("budget-v1", "limit", v1, "v1", "qwb", ["status=4"], "--ir-budget=1")
+    before = reject("budget-v1-encode", "limit", v1, "v1", "qwb",
+                    ["qwir/budget", "status=4", "building binary output"],
+                    "--ir-budget=4096")
     assert before == 1
-    reject("budget-qwir", "limit", qwir, "qwir", "qwb", ["status=4"], "--ir-budget=1")
-    reject("budget-qwb", "limit", qwb, "qwb", "v1", ["status=4"], "--ir-budget=1")
+    # Budget thresholds differ between the Flow-enabled and carrier-only
+    # binaries; --flow identifies the linked build tested by this run.
+    if flow:
+        reject("budget-qwir-decode", "limit", qwir, "qwir", "qwb",
+               ["qwir/budget", "status=4", "tokenizing text"], "--ir-budget=2048")
+        reject("budget-qwb-decode", "limit", qwb, "qwb", "v1",
+               ["qwir/budget", "status=4", "adding object"], "--ir-budget=2048")
+    else:
+        # The carrier-only text has no Flow dialect module/properties, so its
+        # format-work budget thresholds differ from the Flow-enabled build.
+        reject("budget-qwir-decode", "limit", qwir, "qwir", "qwb",
+               ["qwir/budget", "status=4", "setting property 'payload'"],
+               "--ir-budget=4096")
+        reject("budget-qwb-decode", "limit", qwb, "qwb", "v1",
+               ["qwir/budget", "status=4", "decoding binary bytes"],
+               "--ir-budget=2048")
     reject("usage-unknown-format", "usage", v1, "v2", "qwb", ["usage:"])
-    reject("usage-editable-text-same", "usage", v1, "v1", "v1", ["usage:"], "--editable-text")
     reject("usage-zero-budget", "usage", v1, "v1", "qwb", ["usage:"], "--ir-budget=0")
     reject("usage-overflow-budget", "usage", v1, "v1", "qwb", ["usage:"], "--ir-budget=18446744073709551616")
 
@@ -229,13 +249,14 @@ with tempfile.TemporaryDirectory() as tmp:
                "qwir", "v1", ["unsupported/"], "--allow-loss")
         reject("flow-edit-id", "only-run-text", projection.replace(b"@run-1", b"@moved"),
                "qwir", "v1", ["unsupported/"], "--allow-loss")
+        reject("usage-editable-text-same", "usage", raw, "v1", "v1", ["usage:"], "--editable-text")
         reject("flow-editable-same", "usage", raw, "v1", "v1", ["usage:"], "--editable-text")
         flow_cells = len(cells)
 
     accepted = [cell for cell in cells if cell["expected"] == "accept"]
     rejected = [cell for cell in cells if cell["expected"] == "reject"]
-    assert len(accepted) == (25 if flow else 15), len(accepted)
-    assert len(rejected) == (33 if flow else 27), len(rejected)
+    assert len(accepted) == (27 if flow else 17), len(accepted)
+    assert len(rejected) == (35 if flow else 28), len(rejected)
     for cell in accepted:
         print("ACCEPT %-28s %s -> %s exit=%d bytes=%d sha256=%s" % (
             cell["id"], cell["source"], cell["target"], cell["exit"],

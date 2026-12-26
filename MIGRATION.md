@@ -129,8 +129,9 @@ The input buffer, Core parser and file operations are outside that budget.
 ## Compatibility matrix and version window
 
 `tests/migration_matrix.py` is shipped with the tool and is registered as
-`quirewise_cli_migration_matrix` (and `..._matrix_flow` when the editable TXT
-dialect is built). Pass `--report FILE` to retain a machine-readable cell list.
+`quirewise_cli_migration_matrix`; in a build with the editable TXT dialect the
+CTest invocation passes `--flow` to include the editable cells and select that
+build's budget thresholds. Pass `--report FILE` to retain a machine-readable cell list.
 Every cell records the process exit, full diagnostic and output digest; rejected
 cells also assert that no output file exists. The 0.1 carriers and v1 JSON are
 checked as follows:
@@ -139,7 +140,7 @@ checked as follows:
 | --- | --- | --- | --- |
 | Core v1 JSON | same bytes, new file | accepted default wrapper | accepted default wrapper |
 | QWIR text 0.1 | original v1 bytes from payload | same bytes | canonical binary encoding |
-| QWB binary 0.1 | original v1 bytes from payload when canonical apart from the reset revision | rejected `loss/revision`; accepted with `--allow-loss` | same bytes |
+| QWB binary 0.1 | original v1 bytes from payload when canonical apart from the reset revision | original v1 bytes; a canonical binary whose decoded revision is already 1 converts directly, revision 2/3 needs `--allow-loss` | same bytes |
 
 The default `v1 -> qwir/qwb` carrier is one `main:@legacy` object of type
 `org.quirewise.legacy:JsonV1@1` with the complete original v1 bytes in
@@ -160,7 +161,14 @@ reported as `qwir/type_mismatch` status 8 with its line and column; a future
 text version is `qwir/version` status 2 at line 1 column 6. A binary major other
 than 0 is `qwir/version` status 2 at offset 0. Truncation, syntax errors, the
 IR memory budget and usage each have distinct codes/exit statuses, as recorded
-per cell.
+per cell. The matrix budget cells fail at format work rather than only during
+context setup. In the Flow-enabled build, `v1 -> qwb` at `4096` fails while
+building binary output, `qwir -> qwb` at `2048` while tokenizing text, and
+`qwb -> v1` at `2048` while adding an object. The carrier-only build has no
+Flow module or properties, so its corresponding `qwir`/`qwb` cells use
+`4096` (setting the payload property) and `2048` (decoding binary bytes).
+Lower budgets fail earlier type registration/creation with the same
+`qwir/budget` status 4.
 
 With `--editable-text` and the TXT/Markdown Flow projection, source and binary
 carriers retain the original envelope and add Run objects. The only accepted

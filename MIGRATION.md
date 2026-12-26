@@ -126,6 +126,65 @@ the revision change on standard error. This flag permits only that change.
 The positive decimal `--ir-budget=N` limits IR context allocations in bytes.
 The input buffer, Core parser and file operations are outside that budget.
 
+## Compatibility matrix and version window
+
+`tests/migration_matrix.py` is shipped with the tool and is registered as
+`quirewise_cli_migration_matrix` (and `..._matrix_flow` when the editable TXT
+dialect is built). Pass `--report FILE` to retain a machine-readable cell list.
+Every cell records the process exit, full diagnostic and output digest; rejected
+cells also assert that no output file exists. The 0.1 carriers and v1 JSON are
+checked as follows:
+
+| Source (version) | Target `v1` | Target `qwir` text 0.1 | Target `qwb` binary 0.1 |
+| --- | --- | --- | --- |
+| Core v1 JSON | same bytes, new file | accepted default wrapper | accepted default wrapper |
+| QWIR text 0.1 | original v1 bytes from payload | same bytes | canonical binary encoding |
+| QWB binary 0.1 | original v1 bytes from payload when canonical apart from the reset revision | rejected `loss/revision`; accepted with `--allow-loss` | same bytes |
+
+The default `v1 -> qwir/qwb` carrier is one `main:@legacy` object of type
+`org.quirewise.legacy:JsonV1@1` with the complete original v1 bytes in
+`payload`. Unknown v1 fields therefore survive any supported conversion back
+to v1. Text-source copies preserve comments and original formatting; QWB copies
+preserve opaque optional chunks and retired ID counters when the source and
+target are both `qwb`. Source-to-binary and binary-to-text conversions compare
+against the codec's canonical encoding: a noncanonical QWB (including an
+informational future minor, optional capability bits, retired IDs or opaque
+chunks) is rejected cross-carrier with `unsupported/extension`, even with
+`--allow-loss`. Use a new same-format `qwb` copy for that data.
+
+Unknown optional chunks/capabilities are retained only on the byte-preserving
+same-format `qwb` path. An unknown required capability or required chunk is
+rejected for every target, including `qwb`, with `qwir/unsupported` status 13;
+`--allow-loss` does not weaken that check. An unregistered dialect in text is
+reported as `qwir/type_mismatch` status 8 with its line and column; a future
+text version is `qwir/version` status 2 at line 1 column 6. A binary major other
+than 0 is `qwir/version` status 2 at offset 0. Truncation, syntax errors, the
+IR memory budget and usage each have distinct codes/exit statuses, as recorded
+per cell.
+
+With `--editable-text` and the TXT/Markdown Flow projection, source and binary
+carriers retain the original envelope and add Run objects. The only accepted
+graph edits are replacements of existing `Run.text` values. They are applied
+as JSON string-token replacements in a new v1 file, including escapes and
+duplicate original strings; all other tokens keep their original bytes.
+Changing an ID, flags, order, source payload or prose outside a Run text value
+is rejected as `unsupported/graph`, even with `--allow-loss`. This option does
+not convert arbitrary documents to TXT, rewrite the original source format, or
+provide an in-place updater. The editable QWB has revision 3; returning it to
+text requires the explicit `loss/revision` consent and exits successfully only
+after the caller opts in.
+
+The supported migration window in this batch is v1 JSON, QWIR text 0.1 and
+QWB binary 0.1; 0.1 is an experimental carrier rather than a frozen permanent
+format. Existing `quirewise` commands, v1 readers/writers and their APIs are
+unchanged; this binary is a new opt-in tool and no replacement signature is
+required. There are no deprecated entry points or scheduled removals in this
+batch. The normal build defaults to a single legacy payload and rejects
+unrecoverable graph edits. Keep the original v1 file or a verified restored
+JSON for rollback; outputs are always written to a new path, the tool never
+edits the input, and an older binary or v1 reader can continue to consume the
+original or restored document. See `CHANGELOG.md` for the batch summary.
+
 Exit codes are 0 for success, 2 for usage errors, 1 for a failed operation and
 8 for an injected cancellation in the hook-enabled test build. Diagnostics
 identify the failing layer and include available codec locations. The carrier

@@ -325,10 +325,16 @@ if(BUILD_TESTING)
             add_test(NAME quirewise_cli_migration
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration.py"
                         "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
+            add_test(NAME quirewise_cli_migration_matrix
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration_matrix.py"
+                        "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
             if(TARGET Quirewise::TxtM5Ir)
                 add_test(NAME quirewise_cli_migration_flow
                     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration_flow.py"
                             "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
+                add_test(NAME quirewise_cli_migration_matrix_flow
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration_matrix.py"
+                            "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>" --flow)
             endif()
             if(QUIREWISE_MIGRATE_TEST_HOOKS)
                 add_test(NAME quirewise_cli_migration_faults

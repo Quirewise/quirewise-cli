@@ -293,9 +293,29 @@ endif()
 
 install(TARGETS quirewise RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
+option(QUIREWISE_BUILD_MIGRATOR "Build the experimental v1 JSON preservation tool" OFF)
+if(QUIREWISE_BUILD_MIGRATOR)
+    if(NOT TARGET Quirewise::Ir)
+        if(QUIREWISE_IR_SOURCE_DIR)
+            add_subdirectory("${QUIREWISE_IR_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-ir")
+        else()
+            find_package(QuirewiseIr CONFIG REQUIRED)
+        endif()
+    endif()
+    add_executable(quirewise-migrate src/migrate.c)
+    target_compile_features(quirewise-migrate PRIVATE c_std_11)
+    target_link_libraries(quirewise-migrate PRIVATE Quirewise::Core Quirewise::Ir)
+    install(TARGETS quirewise-migrate RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        if(TARGET quirewise-migrate)
+            add_test(NAME quirewise_cli_migration
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration.py"
+                        "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
+        endif()
         add_test(NAME quirewise_cli_smoke
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_smoke.py"
                     "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/smoke")

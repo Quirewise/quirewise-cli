@@ -305,6 +305,11 @@ if(QUIREWISE_BUILD_MIGRATOR)
     add_executable(quirewise-migrate src/migrate.c)
     target_compile_features(quirewise-migrate PRIVATE c_std_11)
     target_link_libraries(quirewise-migrate PRIVATE Quirewise::Core Quirewise::Ir)
+    if(TARGET Quirewise::TxtM5Ir)
+        target_compile_definitions(quirewise-migrate PRIVATE QW_MIGRATE_FLOW=1)
+        target_link_libraries(quirewise-migrate PRIVATE Quirewise::TxtM5Ir)
+        target_sources(quirewise-migrate PRIVATE src/migrate_flow.c)
+    endif()
     install(TARGETS quirewise-migrate RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
 
@@ -315,6 +320,11 @@ if(BUILD_TESTING)
             add_test(NAME quirewise_cli_migration
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration.py"
                         "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
+            if(TARGET Quirewise::TxtM5Ir)
+                add_test(NAME quirewise_cli_migration_flow
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration_flow.py"
+                            "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
+            endif()
         endif()
         add_test(NAME quirewise_cli_smoke
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_smoke.py"

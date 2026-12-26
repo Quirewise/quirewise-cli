@@ -18,6 +18,9 @@
 #include "quirewise/core/serialize.h"
 #include "quirewise/ir/binary.h"
 #include "quirewise/ir/text.h"
+#ifdef QW_MIGRATE_FLOW
+#include "migrate_flow.h"
+#endif
 
 enum Format { UNKNOWN, V1, TEXT, BINARY };
 
@@ -97,17 +100,20 @@ static int valid_v1(const uint8_t *data, size_t size) {
     return status == QW_STATUS_OK;
 }
 
-static QwirStatus wrap(QwirContext *ctx, QwirTypeId type, const uint8_t *data, size_t size,
+static QwirStatus wrap(QwirContext *ctx, QwirTypeId type, const QwirSnapshot *projection,
+                       const uint8_t *data, size_t size,
                        QwirSnapshot **out) {
     QwirSnapshot *base = NULL;
     QwirTransaction *txn = NULL;
     QwirObjectId object;
     QwirValue value = qwir_value_bytes(data, size);
-    QwirStatus rc = qwir_snapshot_create(ctx, &base);
-    if (rc == QWIR_OK) rc = qwir_txn_begin(ctx, base, &txn);
+    QwirStatus rc = projection ? QWIR_OK : qwir_snapshot_create(ctx, &base);
+    if (rc == QWIR_OK) rc = qwir_txn_begin(ctx, projection ? projection : base, &txn);
     if (base) qwir_snapshot_release(base);
     if (rc != QWIR_OK) return rc;
-    rc = qwir_txn_add_object(txn, type, "main", "legacy", &object);
+    /* Dropping the editable module must not turn an edited projection into
+     * a valid unedited carrier. */
+    rc = qwir_txn_add_object(txn, type, "main", projection ? "flow-source" : "legacy", &object);
     if (rc == QWIR_OK) rc = qwir_txn_set_property(txn, object, "payload", &value);
     if (rc == QWIR_OK) return qwir_txn_commit(txn, out);
     qwir_txn_release(txn);
@@ -126,30 +132,93 @@ static int unwrap(const QwirSnapshot *snapshot, QwirTypeId type, QwirValue *out)
            out->kind == QWIR_VALUE_BYTES;
 }
 
-/* Compare with the codec's own single-object encoding. This rejects opaque
+/* Compare with the codec's own encoding of the expected graph. This rejects opaque
  * chunks, extension bytes and noncanonical ID counters, even with consent
  * to reset the revision. The first u64 in GRAPH is the revision in 0.1. */
-static QwirStatus check_binary(QwirContext *ctx, QwirTypeId type, const QwBuffer *input,
-                               const QwirValue *payload, int *matches) {
+static QwirStatus check_binary(QwirContext *ctx, const QwirSnapshot *fresh,
+                               const uint8_t *input, size_t input_size, int *matches) {
     const size_t revision = QWIR_BINARY_HEADER_SIZE + QWIR_BINARY_DIRECTORY_ENTRY_SIZE;
-    QwirSnapshot *fresh = NULL;
     uint8_t *bytes = NULL;
     size_t size = 0;
-    QwirStatus rc = wrap(ctx, type, payload->as.bytes.data, payload->as.bytes.size, &fresh);
-    if (rc == QWIR_OK) rc = qwir_binary_encode(ctx, fresh, &bytes, &size);
-    *matches = rc == QWIR_OK && size == input->size && size >= revision + 8 &&
-               !memcmp(bytes, input->data, revision) &&
-               !memcmp(bytes + revision + 8, input->data + revision + 8, size - revision - 8);
+    QwirStatus rc = qwir_binary_encode(ctx, fresh, &bytes, &size);
+    *matches = rc == QWIR_OK && size == input_size && size >= revision + 8 &&
+               !memcmp(bytes, input, revision) &&
+               !memcmp(bytes + revision + 8, input + revision + 8, size - revision - 8);
     if (bytes) qwir_binary_free(ctx, bytes);
-    if (fresh) qwir_snapshot_release(fresh);
     return rc;
 }
 
-static int options(int argc, char **argv, int *permit, QwirContextOptions *ctx) {
+#ifdef QW_MIGRATE_FLOW
+static QwirStatus project(QwirContext *ctx, QwirTypeId type, const QwtxtM5IrIds *ids,
+                          const uint8_t *json, size_t size, const QwirValue *original,
+                          QwirSnapshot **out) {
+    QwDocument *doc = NULL;
+    QwError err = {0};
+    const QwSourceInfo *source;
+    QwirSnapshot *flow = NULL;
+    QwirStatus rc = QWIR_E_UNSUPPORTED;
+    if (qw_document_parse(json, size, &doc, &err) != QW_STATUS_OK) {
+        fprintf(stderr, "json/flow location=%s %s\n", err.location, err.message);
+        qw_document_free(doc);
+        return QWIR_E_CORRUPT;
+    }
+    source = qw_document_source(doc);
+    if (source && source->format && (!strcmp(source->format, "txt") || !strcmp(source->format, "md")) &&
+        !qw_document_sheet(doc) && !qw_document_fixed(doc) && !qw_document_presentation(doc))
+        rc = qwtxt_m5_ir_from_document(ctx, ids, doc, &flow);
+    qw_document_free(doc);
+    if (rc == QWIR_OK)
+        rc = wrap(ctx, type, flow, original->as.bytes.data, original->as.bytes.size, out);
+    if (rc == QWIR_E_UNSUPPORTED)
+        fprintf(stderr, "unsupported/flow: expected a supported TXT or Markdown Flow view\n");
+    if (flow) qwir_snapshot_release(flow);
+    return rc;
+}
+
+/* Never discard graph edits. Reproject the proposed JSON and compare every
+ * object, property, reference and ID, retaining the original source envelope. */
+static QwirStatus restore_flow(QwirContext *ctx, QwirTypeId type, const QwtxtM5IrIds *ids,
+                               const QwirSnapshot *snapshot, const QwBuffer *wire,
+                               QwBuffer *out, QwirValue *payload) {
+    QwirObjectId id;
+    QwirSnapshot *base = NULL, *expected = NULL;
+    uint8_t *encoded = NULL;
+    size_t n = 0;
+    int match = 0;
+    QwirStatus rc;
+    if (qwir_snapshot_find_object(snapshot, "main", "flow-source", &id) ||
+        qwir_snapshot_get_property(snapshot, id, "payload", payload) ||
+        payload->kind != QWIR_VALUE_BYTES) return QWIR_E_UNSUPPORTED;
+    rc = project(ctx, type, ids, payload->as.bytes.data, payload->as.bytes.size, payload, &base);
+    if (rc == QWIR_OK && !wire) rc = qwir_binary_encode(ctx, snapshot, &encoded, &n);
+    if (rc == QWIR_OK)
+        rc = check_binary(ctx, base, wire ? wire->data : encoded, wire ? wire->size : n, &match);
+    if (rc == QWIR_OK && !match) {
+        if (!migrate_patch_flow(payload->as.bytes.data, payload->as.bytes.size, base, snapshot, out))
+            rc = QWIR_E_UNSUPPORTED;
+        if (rc == QWIR_OK) rc = project(ctx, type, ids, out->data, out->size, payload, &expected);
+        if (rc == QWIR_OK)
+            rc = check_binary(ctx, expected, wire ? wire->data : encoded, wire ? wire->size : n, &match);
+        if (rc == QWIR_OK && !match) rc = QWIR_E_UNSUPPORTED;
+        if (rc == QWIR_OK) *payload = qwir_value_bytes(out->data, out->size);
+    }
+    if (encoded) qwir_binary_free(ctx, encoded);
+    if (expected) qwir_snapshot_release(expected);
+    if (base) qwir_snapshot_release(base);
+    return rc;
+}
+#endif
+
+static int options(int argc, char **argv, int *permit, int *editable, QwirContextOptions *ctx) {
     int i;
+    (void)editable;
     for (i = 5; i < argc; ++i) {
         if (!strcmp(argv[i], "--allow-loss") && !*permit) {
             *permit = 1;
+#ifdef QW_MIGRATE_FLOW
+        } else if (!strcmp(argv[i], "--editable-text") && !*editable) {
+            *editable = 1;
+#endif
         } else if (!strncmp(argv[i], "--ir-budget=", 12) && !ctx->memory_limit) {
             const char *p = argv[i] + 12;
             uint64_t limit = 0;
@@ -181,38 +250,74 @@ int main(int argc, char **argv) {
     QwirStatus rc;
     enum Format from, to;
     QwirContextOptions config = QWIR_CONTEXT_OPTIONS_INIT;
-    int result = 1, permit = 0;
-    if (argc < 5 || !options(argc, argv, &permit, &config) ||
-        !(from = format(argv[1])) || !(to = format(argv[2]))) {
-        fprintf(stderr, "usage: quirewise-migrate FROM TO INPUT NEW_OUTPUT [--allow-loss] [--ir-budget=N]\n"
+    int result = 1, permit = 0, editable = 0;
+#ifdef QW_MIGRATE_FLOW
+    QwtxtM5IrIds ids = QWTXT_M5_IR_IDS_INIT;
+    QwBuffer restored;
+#endif
+    if (argc < 5 || !options(argc, argv, &permit, &editable, &config) ||
+        !(from = format(argv[1])) || !(to = format(argv[2])) ||
+        (editable && (from != V1 || to == V1))) {
+        fprintf(stderr, "usage: quirewise-migrate FROM TO INPUT NEW_OUTPUT [--allow-loss] [--ir-budget=N]"
+#ifdef QW_MIGRATE_FLOW
+                        " [--editable-text]"
+#endif
+                        "\n"
                         "formats: v1 qwir qwb\n");
         return 2;
     }
     qw_buffer_init(&input);
+#ifdef QW_MIGRATE_FLOW
+    qw_buffer_init(&restored);
+#endif
     if (!read_input(argv[3], &input)) {
         fprintf(stderr, "input/read: empty or unreadable input\n");
         goto done;
     }
     rc = qwir_context_create(&config, &ctx);
     if (rc == QWIR_OK) rc = qwir_context_define_type(ctx, &decl, &type);
+#ifdef QW_MIGRATE_FLOW
+    if (rc == QWIR_OK && (editable || from != V1)) rc = qwtxt_m5_ir_register_dialect(ctx, &ids);
+#endif
     if (rc != QWIR_OK) goto failure;
+#ifdef QW_MIGRATE_FLOW
+    if (editable) {
+        payload = qwir_value_bytes(input.data, input.size);
+        rc = project(ctx, type, &ids, input.data, input.size, &payload, &snapshot);
+    } else
+#endif
     if (from == V1) {
         if (!valid_v1(input.data, input.size)) goto done;
-        rc = wrap(ctx, type, input.data, input.size, &snapshot);
+        rc = wrap(ctx, type, NULL, input.data, input.size, &snapshot);
     } else if (from == TEXT) {
         rc = qwir_text_decode(ctx, (const char *)input.data, input.size, &snapshot);
     } else {
         rc = qwir_binary_decode(ctx, input.data, input.size, &snapshot);
     }
     if (rc != QWIR_OK) goto failure;
-    if (!unwrap(snapshot, type, &payload)) {
-        fprintf(stderr, "unsupported/graph: expected main:@legacy with one v1 payload\n");
-        goto done;
+    if (!editable && !unwrap(snapshot, type, &payload)) {
+#ifdef QW_MIGRATE_FLOW
+        if (qwir_snapshot_object_count(snapshot) > 1) {
+            rc = restore_flow(ctx, type, &ids, snapshot, from == BINARY && to != BINARY ? &input : NULL,
+                              &restored, &payload);
+            if (rc == QWIR_E_UNSUPPORTED)
+                fprintf(stderr, "unsupported/graph: only Flow Run text edits are reversible\n");
+            if (rc != QWIR_OK) goto failure;
+            editable = 1;
+        } else
+#endif
+        {
+            fprintf(stderr, "unsupported/graph: expected main:@legacy with one v1 payload\n");
+            goto done;
+        }
     }
-    if (from != V1 && !valid_v1(payload.as.bytes.data, payload.as.bytes.size)) goto done;
-    if (from == BINARY && to != BINARY) {
+    if (!editable && from != V1 && !valid_v1(payload.as.bytes.data, payload.as.bytes.size)) goto done;
+    if (!editable && from == BINARY && to != BINARY) {
+        QwirSnapshot *fresh = NULL;
         int matches;
-        rc = check_binary(ctx, type, &input, &payload, &matches);
+        rc = wrap(ctx, type, NULL, payload.as.bytes.data, payload.as.bytes.size, &fresh);
+        if (rc == QWIR_OK) rc = check_binary(ctx, fresh, input.data, input.size, &matches);
+        if (fresh) qwir_snapshot_release(fresh);
         if (rc != QWIR_OK) goto failure;
         if (!matches) {
             fprintf(stderr, "unsupported/extension: preserve this document as QWB\n");
@@ -257,5 +362,8 @@ done:
     if (snapshot) qwir_snapshot_release(snapshot);
     if (ctx) qwir_context_release(ctx);
     qw_buffer_free(&input);
+#ifdef QW_MIGRATE_FLOW
+    qw_buffer_free(&restored);
+#endif
     return result;
 }

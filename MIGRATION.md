@@ -3,8 +3,8 @@
 The experimental `quirewise-migrate` executable transports one Core v1 JSON
 document through QWIR text 0.1 or QWB 0.1. It preserves the original bytes,
 including formatting, UTF-8 text and fields the current Core reader ignores.
-It keeps the document as a single payload. Its paragraphs, pages and resources
-are not independently editable QWIR objects.
+By default it keeps the document as a single payload. An optional text
+projection exposes editable run strings for TXT and Markdown documents.
 
 ## Build and run
 
@@ -27,7 +27,7 @@ quirewise-migrate qwir v1 saved.qwir restored-text.json
 cmp before.json restored-text.json
 ```
 
-The syntax is `quirewise-migrate FROM TO INPUT NEW_OUTPUT [--allow-loss] [--ir-budget=N]`.
+The syntax is `quirewise-migrate FROM TO INPUT NEW_OUTPUT [--allow-loss] [--ir-budget=N] [--editable-text]`.
 The three format names are `v1`, `qwir` and `qwb`. The output must be a new
 path. Validation precedes publication. The tool stages output in the target
 directory and needs hard-link support on POSIX. On Windows it uses the C
@@ -35,31 +35,65 @@ runtime's narrow file paths and non-replacing rename. A process interruption
 can leave a staging file ending in `.qwpart-<pid>`. Keep the original until
 a restored copy passes your application checks.
 
+## Editing text in a v1 document
+
+Build the CLI with the migrator and the matching TXT sources. Enable
+`QUIREWISE_TXT_BUILD_M5_TEXT_IR` and `QUIREWISE_TXT_BUILD_M5_ENCODING` and
+provide the Layout, Shaping, Unicode and Font dependencies. The option
+`--editable-text` applies only to v1 input with a QWIR or QWB destination.
+Use the same build to read the result. Starting with the example above,
+change the first paragraph and verify the recovered JSON.
+
+```sh
+quirewise-migrate v1 qwir before.json editable.qwir --editable-text
+sed 's/text = "First paragraph."/text = "Edited paragraph."/' editable.qwir > edit.qwir
+quirewise-migrate qwir qwb edit.qwir edit.qwb
+quirewise-migrate qwb v1 edit.qwb edit.json
+python3 -c 'import json; d=json.load(open("edit.json")); assert d["views"]["flow"]["sections"][0]["blocks"][0]["runs"][0]["text"]=="Edited paragraph."'
+```
+
+The source format must be `txt` or `md` with only a supported Flow view.
+The tool projects the parsed view into `org.quirewise.txt` Document, Block
+and Run objects. It keeps the original v1 bytes at `main:@flow-source`.
+Only edit `Run.text`. Keep IDs, source payload, order, roles, styles and
+links intact. Tables, figures and mixed views are unsupported. Text and
+binary copies preserve the original envelope so edits can be applied later.
+
+On return to v1 the tool replaces only changed JSON string tokens. Original
+source hashes describe the input file. Unchanged tokens, extension fields
+and formatting remain byte-identical. The tool reparses the result and
+compares its projection to the supplied graph before publishing. Ambiguous
+paths, escaped member names on the edited path, embedded NULs, nesting over
+128 levels and unsupported graph changes can cause rejection. Keep the
+original v1 file for rollback. This operation does not rewrite the source
+Markdown or TXT file.
+
 ## Compatibility and loss
 
 | Input | Destination | Result |
 | --- | --- | --- |
 | v1 | QWIR or QWB | Validate with `qw_document_parse` and store all original bytes |
-| QWIR or QWB | v1 | Validate the embedded document and extract its bytes |
+| QWIR or QWB | v1 | Validate the embedded document and apply supported run edits if present |
 | QWIR | QWB | Encode the decoded graph at text revision 1 |
 | QWB | QWIR | Require explicit consent if the revision would reset to 1 |
 | Any supported input | Same format | Validate and copy the original bytes to a new path |
 
-The only supported graph contains `main:@legacy` of type
+The default carrier contains `main:@legacy` of type
 `org.quirewise.legacy:JsonV1@1` with one required bytes property named
-`payload`. Additional objects, edges, operations and data blocks are rejected.
+`payload`. Only the editable projection above supports additional objects.
+Unexpected edges, operations and data blocks are rejected.
 QWIR comments and source formatting are outside the graph. Keep the original
-text if those matter. Returning to v1 extracts the embedded document, including
-any original extension fields. It does not serialize wrapper metadata.
+text if those matter. Returning to v1 omits wrapper metadata.
 
-QWB conversion requires the canonical single-object encoding apart from its
+QWB conversion requires the canonical graph encoding apart from its
 revision. Unknown optional chunks, capability flags and retired ID counters
 are preserved by same-format copying. Cross-format conversion refuses these
 extensions even with `--allow-loss`. Unknown required capabilities, unregistered
 dialects, malformed input and unsupported versions fail before publication.
 The v1 acceptance rules are the Core reader's rules, not full schema validation.
 
-A QWB created directly from v1 has revision 2. For a text copy, run
+A QWB created directly from v1 has revision 2 by default or 3 for editable
+text. For a text copy, run
 `quirewise-migrate qwb qwir saved.qwb new.qwir --allow-loss`. The tool reports
 the revision change on standard error. This flag permits only that change.
 The positive decimal `--ir-budget=N` limits IR context allocations in bytes.

@@ -4,6 +4,10 @@ The Quirewise v0.4 command line: exactly three verbs — `read`, `write`,
 `convert`. Validation is an internal conformance gate and repair is a read
 option, so neither appears as a verb.
 
+The optional [v1 migration tool](MIGRATION.md) preserves a Core JSON document
+inside QWIR text or binary and restores its original bytes. It builds as a
+separate executable and is disabled by default.
+
 ## Build
 
 ```powershell

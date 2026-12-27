@@ -293,9 +293,56 @@ endif()
 
 install(TARGETS quirewise RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
+option(QUIREWISE_BUILD_MIGRATOR "Build the experimental v1 JSON preservation tool" OFF)
+option(QUIREWISE_MIGRATE_TEST_HOOKS
+       "Build quirewise-migrate with deterministic fault injection hooks for tests" OFF)
+if(QUIREWISE_BUILD_MIGRATOR)
+    if(NOT TARGET Quirewise::Ir)
+        if(QUIREWISE_IR_SOURCE_DIR)
+            add_subdirectory("${QUIREWISE_IR_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-ir")
+        else()
+            find_package(QuirewiseIr CONFIG REQUIRED)
+        endif()
+    endif()
+    add_executable(quirewise-migrate src/migrate.c)
+    target_compile_features(quirewise-migrate PRIVATE c_std_11)
+    target_link_libraries(quirewise-migrate PRIVATE Quirewise::Core Quirewise::Ir)
+    if(QUIREWISE_MIGRATE_TEST_HOOKS)
+        target_compile_definitions(quirewise-migrate PRIVATE QUIREWISE_MIGRATE_TEST_HOOKS=1)
+    endif()
+    if(TARGET Quirewise::TxtM5Ir)
+        target_compile_definitions(quirewise-migrate PRIVATE QW_MIGRATE_FLOW=1)
+        target_link_libraries(quirewise-migrate PRIVATE Quirewise::TxtM5Ir)
+        target_sources(quirewise-migrate PRIVATE src/migrate_flow.c)
+    endif()
+    install(TARGETS quirewise-migrate RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        if(TARGET quirewise-migrate)
+            add_test(NAME quirewise_cli_migration
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration.py"
+                        "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
+            if(TARGET Quirewise::TxtM5Ir)
+                add_test(NAME quirewise_cli_migration_flow
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration_flow.py"
+                            "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
+                add_test(NAME quirewise_cli_migration_matrix
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration_matrix.py"
+                            "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>" --flow)
+            else()
+                add_test(NAME quirewise_cli_migration_matrix
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration_matrix.py"
+                            "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
+            endif()
+            if(QUIREWISE_MIGRATE_TEST_HOOKS)
+                add_test(NAME quirewise_cli_migration_faults
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/migration_faults.py"
+                            "$<TARGET_FILE:quirewise>" "$<TARGET_FILE:quirewise-migrate>")
+            endif()
+        endif()
         add_test(NAME quirewise_cli_smoke
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_smoke.py"
                     "$<TARGET_FILE:quirewise>" "${CMAKE_CURRENT_BINARY_DIR}/smoke")

@@ -26,8 +26,8 @@
   },
   "quirewise-png": {
    "path": "corpus-manifest.json",
-   "sha256": "453121647e366bf6b3b2b08570eba9352b78abdfe45316da451663d3cfa583f2",
-   "entries": 7
+   "sha256": "a9a80ab5481835a2b75cd38a5929b12767cf8424ca974b6510729a95348e2a0",
+   "entries": 15
   },
   "quirewise-jpeg": {
    "path": "corpus-manifest.json",
